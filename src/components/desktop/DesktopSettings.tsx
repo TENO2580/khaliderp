@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Settings, Shield, Building, Database, Save, RotateCcw, UserCircle, Monitor, Download, FileJson, CheckCircle2, Loader2 } from 'lucide-react';
+import { Settings, Shield, Building, Database, Save, RotateCcw, UserCircle, Monitor, Download, FileSpreadsheet, CheckCircle2, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import { formatDate } from '@/lib/utils';
@@ -36,12 +36,12 @@ export default function DesktopSettings() {
     setExportDone(false);
     try {
       const response = await api.get('/settings/export', { responseType: 'blob' });
-      const blob = new Blob([response.data], { type: 'application/json' });
+      const blob = new Blob([response.data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       link.href = url;
-      link.download = `khalid-erp-full-export-${timestamp}.json`;
+      link.download = `khalid-erp-full-export-${timestamp}.xlsx`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -383,10 +383,10 @@ export default function DesktopSettings() {
         <div className="max-w-xl rounded-2xl border border-gray-200/80 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900 space-y-4">
           <div>
             <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
-              <FileJson className="h-5 w-5 text-emerald-500" /> Export Full ERP Data
+              <FileSpreadsheet className="h-5 w-5 text-emerald-500" /> Export Full ERP Data
             </h3>
             <p className="text-xs text-gray-500 mt-1">
-              Download a complete JSON snapshot of all ERP modules — Customers, Products, Sales Orders, Invoices, Payments, Inventory, Batches, Production, Expenses, Employees, Purchases, Settings & more.
+              Download a complete Excel workbook of all ERP modules — Customers, Products, Sales Orders, Invoices, Payments, Inventory, Batches, Production, Expenses, Employees, Purchases, Settings & more. Each module is a separate sheet.
             </p>
           </div>
 
@@ -395,7 +395,7 @@ export default function DesktopSettings() {
               <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" /> Includes all 30+ data tables
             </div>
             <div className="flex items-center gap-2 text-xs text-gray-500">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" /> JSON format — portable & machine-readable
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" /> Excel (.xlsx) format — open in Excel, Google Sheets, etc.
             </div>
             <div className="flex items-center gap-2 text-xs text-gray-500">
               <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" /> Sensitive credentials (passwords, tokens) excluded
@@ -424,7 +424,7 @@ export default function DesktopSettings() {
                 </>
               ) : (
                 <>
-                  <Download className="h-4 w-4" /> Export All Data (JSON)
+                  <Download className="h-4 w-4" /> Export All Data (Excel)
                 </>
               )}
             </button>

@@ -1,8 +1,27 @@
 import { NextRequest } from 'next/server';
 import { authenticateRequest, jsonResponse, errorResponse } from '@/lib/middleware-server';
 import prisma from '@/lib/db';
+import * as XLSX from 'xlsx';
 
 export const dynamic = 'force-dynamic';
+
+// Flatten JSON/object fields in a row to strings so Excel can display them
+function flattenRows(rows: any[]): any[] {
+  if (!rows || rows.length === 0) return [];
+  return rows.map((row) => {
+    const flat: any = {};
+    for (const [key, value] of Object.entries(row)) {
+      if (value instanceof Date) {
+        flat[key] = value.toISOString();
+      } else if (typeof value === 'object' && value !== null) {
+        flat[key] = JSON.stringify(value);
+      } else {
+        flat[key] = value;
+      }
+    }
+    return flat;
+  });
+}
 
 export async function GET(req: NextRequest) {
   const { user, error } = await authenticateRequest(req);
@@ -41,11 +60,7 @@ export async function GET(req: NextRequest) {
       rsCaseVariants,
       users,
       settings,
-      notifications,
-      auditLogs,
       activityLogs,
-      importHistories,
-      mappingPresets,
     ] = await Promise.all([
       prisma.customer.findMany({ orderBy: { createdAt: 'desc' } }),
       prisma.customerFollowup.findMany({ orderBy: { createdAt: 'desc' } }),
@@ -85,95 +100,73 @@ export async function GET(req: NextRequest) {
         orderBy: { createdAt: 'desc' },
       }),
       prisma.setting.findMany(),
-      prisma.notification.findMany({ orderBy: { createdAt: 'desc' }, take: 1000 }),
-      prisma.auditLog.findMany({ orderBy: { createdAt: 'desc' }, take: 5000 }),
       prisma.activityLog.findMany({ orderBy: { createdAt: 'desc' }, take: 5000 }),
-      prisma.importHistory.findMany({ orderBy: { createdAt: 'desc' } }),
-      prisma.mappingPreset.findMany({ orderBy: { createdAt: 'desc' } }),
     ]);
 
-    const exportData = {
-      exportInfo: {
-        exportedAt: new Date().toISOString(),
-        exportedBy: user.name || user.email,
-        version: '1.0',
-        system: 'Khalid ERP',
-      },
-      counts: {
-        customers: customers.length,
-        customerFollowups: customerFollowups.length,
-        products: products.length,
-        rawMaterials: rawMaterials.length,
-        inventory: inventory.length,
-        stockMovements: stockMovements.length,
-        batches: batches.length,
-        productions: productions.length,
-        salesOrders: salesOrders.length,
-        salesOrderItems: salesOrderItems.length,
-        invoices: invoices.length,
-        invoiceItems: invoiceItems.length,
-        payments: payments.length,
-        expenseCategories: expenseCategories.length,
-        expenses: expenses.length,
-        employees: employees.length,
-        attendance: attendance.length,
-        suppliers: suppliers.length,
-        purchaseOrders: purchaseOrders.length,
-        purchaseItems: purchaseItems.length,
-        costingProfiles: costingProfiles.length,
-        caseVariants: caseVariants.length,
-        rsCaseVariants: rsCaseVariants.length,
-        users: users.length,
-        settings: settings.length,
-        notifications: notifications.length,
-        auditLogs: auditLogs.length,
-        activityLogs: activityLogs.length,
-        importHistories: importHistories.length,
-        mappingPresets: mappingPresets.length,
-      },
-      data: {
-        customers,
-        customerFollowups,
-        products,
-        rawMaterials,
-        inventory,
-        stockMovements,
-        batches,
-        productions,
-        salesOrders,
-        salesOrderItems,
-        invoices,
-        invoiceItems,
-        payments,
-        expenseCategories,
-        expenses,
-        employees,
-        attendance,
-        suppliers,
-        purchaseOrders,
-        purchaseItems,
-        costingProfiles,
-        caseVariants,
-        rsCaseVariants,
-        users,
-        settings,
-        notifications,
-        auditLogs,
-        activityLogs,
-        importHistories,
-        mappingPresets,
-      },
-    };
+    // Build Excel workbook — each data table gets its own sheet
+    const wb = XLSX.utils.book_new();
 
-    // Return as downloadable JSON
-    const jsonStr = JSON.stringify(exportData, null, 2);
+    const sheets: { name: string; data: any[] }[] = [
+      { name: 'Customers', data: customers },
+      { name: 'Customer Followups', data: customerFollowups },
+      { name: 'Products', data: products },
+      { name: 'Raw Materials', data: rawMaterials },
+      { name: 'Inventory', data: inventory },
+      { name: 'Stock Movements', data: stockMovements },
+      { name: 'Batches', data: batches },
+      { name: 'Productions', data: productions },
+      { name: 'Sales Orders', data: salesOrders },
+      { name: 'Sales Order Items', data: salesOrderItems },
+      { name: 'Invoices', data: invoices },
+      { name: 'Invoice Items', data: invoiceItems },
+      { name: 'Payments', data: payments },
+      { name: 'Expense Categories', data: expenseCategories },
+      { name: 'Expenses', data: expenses },
+      { name: 'Employees', data: employees },
+      { name: 'Attendance', data: attendance },
+      { name: 'Suppliers', data: suppliers },
+      { name: 'Purchase Orders', data: purchaseOrders },
+      { name: 'Purchase Items', data: purchaseItems },
+      { name: 'Costing Profiles', data: costingProfiles },
+      { name: 'Case Variants', data: caseVariants },
+      { name: 'RS Case Variants', data: rsCaseVariants },
+      { name: 'Users', data: users },
+      { name: 'Settings', data: settings },
+      { name: 'Activity Logs', data: activityLogs },
+    ];
+
+    // Add an overview/summary sheet first
+    const summaryRows = sheets.map((s) => ({
+      'Sheet Name': s.name,
+      'Total Records': s.data.length,
+    }));
+    summaryRows.unshift({
+      'Sheet Name': '--- KHALID ERP FULL EXPORT ---',
+      'Total Records': 0,
+    } as any);
+    const summaryWs = XLSX.utils.json_to_sheet(summaryRows);
+    XLSX.utils.book_append_sheet(wb, summaryWs, 'Summary');
+
+    // Add each data sheet
+    for (const sheet of sheets) {
+      const flatData = flattenRows(sheet.data);
+      const ws = flatData.length > 0
+        ? XLSX.utils.json_to_sheet(flatData)
+        : XLSX.utils.aoa_to_sheet([['No data']]);
+      // Sheet name max 31 chars in Excel
+      const sheetName = sheet.name.slice(0, 31);
+      XLSX.utils.book_append_sheet(wb, ws, sheetName);
+    }
+
+    // Write to buffer
+    const excelBuffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 
-    return new Response(jsonStr, {
+    return new Response(excelBuffer, {
       status: 200,
       headers: {
-        'Content-Type': 'application/json',
-        'Content-Disposition': `attachment; filename="khalid-erp-full-export-${timestamp}.json"`,
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="khalid-erp-full-export-${timestamp}.xlsx"`,
       },
     });
   } catch (err: any) {
