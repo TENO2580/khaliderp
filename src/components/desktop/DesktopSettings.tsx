@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Settings, Shield, Building, Database, Save, RotateCcw, UserCircle, Monitor } from 'lucide-react';
+import { Settings, Shield, Building, Database, Save, RotateCcw, UserCircle, Monitor, Download, FileJson, CheckCircle2, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import { formatDate } from '@/lib/utils';
@@ -31,8 +31,35 @@ export default function DesktopSettings() {
     toast.success('Database backup initiated. Downloading SQL dump...');
   };
 
+  const handleExportData = async () => {
+    setIsExporting(true);
+    setExportDone(false);
+    try {
+      const response = await api.get('/settings/export', { responseType: 'blob' });
+      const blob = new Blob([response.data], { type: 'application/json' });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      link.href = url;
+      link.download = `khalid-erp-full-export-${timestamp}.json`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(url);
+      setExportDone(true);
+      toast.success('Full ERP data exported successfully!');
+      setTimeout(() => setExportDone(false), 4000);
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Failed to export ERP data');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   const [users, setUsers] = useState<any[]>([]);
   const [isLoadingUsers, setIsLoadingUsers] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportDone, setExportDone] = useState(false);
 
   // Customization state
   const [customization, setCustomization] = useState({ 
@@ -328,8 +355,8 @@ export default function DesktopSettings() {
         </div>
       )}
 
-      {/* Backup Tab */}
       {activeTab === 'backup' && (
+        <div className="space-y-6">
         <div className="max-w-xl rounded-2xl border border-gray-200/80 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900 space-y-6">
           <div>
             <h3 className="text-base font-bold text-gray-900 dark:text-white">Database Backup & Recovery</h3>
@@ -350,6 +377,59 @@ export default function DesktopSettings() {
               <RotateCcw className="h-4 w-4" /> Restore Database
             </button>
           </div>
+        </div>
+
+        {/* Export Full ERP Data */}
+        <div className="max-w-xl rounded-2xl border border-gray-200/80 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900 space-y-4">
+          <div>
+            <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+              <FileJson className="h-5 w-5 text-emerald-500" /> Export Full ERP Data
+            </h3>
+            <p className="text-xs text-gray-500 mt-1">
+              Download a complete JSON snapshot of all ERP modules — Customers, Products, Sales Orders, Invoices, Payments, Inventory, Batches, Production, Expenses, Employees, Purchases, Settings & more.
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-gray-50 dark:bg-gray-950 border border-gray-100 dark:border-gray-800 p-4 space-y-2">
+            <div className="flex items-center gap-2 text-xs text-gray-500">
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" /> Includes all 30+ data tables
+            </div>
+            <div className="flex items-center gap-2 text-xs text-gray-500">
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" /> JSON format — portable & machine-readable
+            </div>
+            <div className="flex items-center gap-2 text-xs text-gray-500">
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" /> Sensitive credentials (passwords, tokens) excluded
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4">
+            <button
+              onClick={handleExportData}
+              disabled={isExporting}
+              className={`flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-all ${
+                isExporting
+                  ? 'bg-emerald-400 cursor-wait'
+                  : exportDone
+                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : 'bg-emerald-600 hover:bg-emerald-700'
+              }`}
+            >
+              {isExporting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" /> Exporting...
+                </>
+              ) : exportDone ? (
+                <>
+                  <CheckCircle2 className="h-4 w-4" /> Exported!
+                </>
+              ) : (
+                <>
+                  <Download className="h-4 w-4" /> Export All Data (JSON)
+                </>
+              )}
+            </button>
+          </div>
+        </div>
         </div>
       )}
 
