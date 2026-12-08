@@ -84,26 +84,18 @@ export default function MobileBatches() {
   const handleEditSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const waxStockValue = editBatch.waxStock !== undefined && editBatch.waxStock !== null && !isNaN(Number(editBatch.waxStock))
-        ? Number(editBatch.waxStock)
-        : ((Number(editBatch.waxInitialQty) || 0) - (Number(editBatch.producedQty) || 0));
-
       await api.put(`/production/batches/${editBatch.id}`, {
-        ...editBatch,
-        waxStock: waxStockValue,
-        waxInitialQty: Number(editBatch.waxInitialQty) || 0,
+        productId: editBatch.productId || undefined,
+        purchaseDate: editBatch.purchaseDate || undefined,
         waxRate: Number(editBatch.waxRate) || 0,
         sellingPrice: Number(editBatch.sellingPrice) || 0,
-        producedQty: Number(editBatch.producedQty) || 0,
-        soldQty: Number(editBatch.soldQty) || 0,
-        productionCost: (Number(editBatch.waxInitialQty) || 0) * (Number(editBatch.waxRate) || 0),
-        remainingQty: (Number(editBatch.producedQty) || 0) - (Number(editBatch.soldQty) || 0),
+        status: editBatch.status,
       });
-      toast.success('Batch updated successfully!');
+      toast.success('Batch metadata updated successfully!');
       setEditBatch(null);
       fetchData();
     } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Error updating batch');
+      toast.error(err.response?.data?.message || err.message || 'Error updating batch');
     }
   };
 
@@ -114,7 +106,7 @@ export default function MobileBatches() {
       toast.success('Batch deleted successfully');
       fetchData();
     } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Cannot delete batch (might be used in sales)');
+      toast.error(err.response?.data?.message || err.message || 'Cannot delete batch (referenced in inventory ledger)');
     }
   };
 
@@ -173,9 +165,6 @@ export default function MobileBatches() {
     },
     {
       header: 'Wax Initial Qty',
-      editableKey: 'waxInitialQty',
-      inlineEditable: true,
-      inputType: 'number',
       cell: (b) => <span className="text-xs font-medium text-gray-700 dark:text-gray-300">{Number(b.waxInitialQty).toFixed(2)} KG</span>,
     },
     {
@@ -194,44 +183,65 @@ export default function MobileBatches() {
     },
     {
       header: 'Produced',
-      editableKey: 'producedQty',
-      inlineEditable: true,
-      inputType: 'number',
-      cell: (b) => <span className="font-semibold text-gray-900 dark:text-white">{b.producedQty} KG</span>,
+      cell: (b) => <span className="font-semibold text-gray-900 dark:text-white">{Number(b.producedQty).toFixed(2)} KG</span>,
     },
     {
       header: 'SOLD',
-      cell: (b) => <span className="text-xs text-emerald-600 font-medium">{Number(b.soldQty).toFixed(2)} KG</span>,
+      cell: (b) => {
+        const attributed = Number(b.totalAttributedSalesKg ?? b.soldQty) || 0;
+        const excess = Number(b.excessOversellKg) || 0;
+        return (
+          <div className="flex flex-col">
+            <span className="text-xs text-emerald-600 font-medium">{attributed.toFixed(2)} KG</span>
+            {excess > 0.005 && (
+              <span className="text-[10px] text-rose-600 dark:text-rose-400 font-medium">
+                +{excess.toFixed(2)} oversell
+              </span>
+            )}
+          </div>
+        );
+      },
     },
     {
       header: 'REMAINING',
       cell: (b) => {
-        const remaining = Math.max(0, (Number(b.producedQty) || 0) - (Number(b.soldQty) || 0));
-        return <span className="text-xs text-orange-600 font-medium">{remaining.toFixed(2)} KG</span>;
+        const remaining =
+          b.remainingQty !== undefined && b.remainingQty !== null
+            ? Number(b.remainingQty)
+            : (Number(b.producedQty) || 0) - (Number(b.soldQty) || 0);
+        const isNegative = remaining < -0.005;
+        return (
+          <span className={`text-xs font-semibold ${isNegative ? 'text-rose-600 dark:text-rose-400' : 'text-orange-600'}`}>
+            {remaining.toFixed(2)} KG
+          </span>
+        );
       },
     },
     {
       header: 'Wax Stock',
-      editableKey: 'waxStock',
-      inlineEditable: true,
-      inputType: 'number',
       cell: (b) => {
         const stock = b.waxStock !== undefined && b.waxStock !== null && !isNaN(Number(b.waxStock))
           ? Number(b.waxStock)
           : ((Number(b.waxInitialQty) || 0) - (Number(b.producedQty) || 0));
-        return <span className="text-xs text-blue-600 font-medium">{stock.toFixed(2)} KG</span>;
+        return (
+          <span className={`text-xs font-medium ${stock < -0.005 ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-blue-600'}`}>
+            {stock.toFixed(2)} KG
+          </span>
+        );
       },
     },
     {
       header: 'Completion %',
       cell: (b) => {
-        const pct = b.producedQty > 0 ? ((b.soldQty / b.producedQty) * 100).toFixed(0) : 0;
+        const soldVal = Number(b.totalAttributedSalesKg ?? b.soldQty) || 0;
+        const pct = b.producedQty > 0 ? ((soldVal / Number(b.producedQty)) * 100).toFixed(0) : 0;
+        const barWidth = Math.min(100, Math.max(0, Number(pct)));
         return (
           <div className="flex items-center gap-2">
             <div className="w-16 h-2 bg-gray-200 rounded-full overflow-hidden dark:bg-gray-700">
               <div 
-                className="h-full bg-emerald-500" 
-                style={{ width: `${pct}%` }} 
+                className={`h-full ${Number(pct) > 100 ? 'bg-rose-500' : 'bg-emerald-500'}`}
+                style={{ width: `${barWidth}%` }} 
               />
             </div>
             <span className="text-xs text-gray-500 font-medium">{pct}%</span>
@@ -241,9 +251,6 @@ export default function MobileBatches() {
     },
     {
       header: 'Prod Cost',
-      editableKey: 'productionCost',
-      inlineEditable: true,
-      inputType: 'number',
       cell: (b) => <span className="text-xs text-gray-600">{formatCurrency(b.productionCost)}</span>,
     },
     {
@@ -264,30 +271,27 @@ export default function MobileBatches() {
       for (const [rowId, fields] of Object.entries(grouped)) {
         const batch = batches.find((b: any) => b.id === rowId);
         if (!batch) continue;
-        const updateBody: any = { ...batch };
+        const updateBody: any = {
+          productId: batch.productId || undefined,
+          purchaseDate: batch.purchaseDate || undefined,
+          waxRate: Number(batch.waxRate) || 0,
+          sellingPrice: Number(batch.sellingPrice) || 0,
+          status: batch.status,
+        };
         for (const [key, value] of Object.entries(fields)) {
-          if (['producedQty', 'productionCost', 'sellingPrice', 'waxInitialQty', 'waxRate', 'waxStock'].includes(key)) {
+          if (['sellingPrice', 'waxRate'].includes(key)) {
             updateBody[key] = Number(value) || 0;
-          } else {
+          } else if (key === 'status' || key === 'purchaseDate') {
             updateBody[key] = value;
           }
         }
-        
-        // Auto-calculate dependencies only when waxStock is not explicitly provided in edits
-        if (fields.waxStock === undefined) {
-          if (fields.waxInitialQty !== undefined || fields.producedQty !== undefined) {
-            updateBody.waxStock = (Number(updateBody.waxInitialQty) || 0) - (Number(updateBody.producedQty) || 0);
-          }
-        }
-        updateBody.productionCost = (Number(updateBody.waxInitialQty) || 0) * (Number(updateBody.waxRate) || 0);
-        updateBody.remainingQty = (Number(updateBody.producedQty) || 0) - (Number(updateBody.soldQty) || 0);
 
         await api.put(`/production/batches/${rowId}`, updateBody);
       }
       toast.success(`${Object.keys(grouped).length} batch(es) updated!`);
       fetchData();
     } catch (err: any) {
-      toast.error(err.message || 'Failed to save');
+      toast.error(err.response?.data?.message || err.message || 'Failed to save');
     }
   };
 
@@ -361,8 +365,11 @@ export default function MobileBatches() {
       const rows = exportData.map((b: any) => {
         const initQty = Number(b.waxInitialQty) || 0;
         const prodQty = Number(b.producedQty) || 0;
-        const soldQty = Number(b.soldQty) || 0;
-        const remainingQty = Math.max(0, prodQty - soldQty);
+        const soldQty = Number(b.totalAttributedSalesKg ?? b.soldQty) || 0;
+        const remainingQty =
+          b.remainingQty !== undefined && b.remainingQty !== null
+            ? Number(b.remainingQty)
+            : (prodQty - soldQty);
         const waxStock = b.waxStock !== undefined && b.waxStock !== null && !isNaN(Number(b.waxStock))
           ? Number(b.waxStock)
           : (initQty - prodQty);
@@ -473,7 +480,13 @@ export default function MobileBatches() {
             <div className="text-center py-10 text-gray-500">No batches found.</div>
           )}
           {batches.map((b: any) => {
-            const pct = b.producedQty > 0 ? ((b.soldQty / b.producedQty) * 100).toFixed(0) : 0;
+            const soldVal = Number(b.totalAttributedSalesKg ?? b.soldQty) || 0;
+            const pct = b.producedQty > 0 ? ((soldVal / Number(b.producedQty)) * 100).toFixed(0) : 0;
+            const barWidth = Math.min(100, Math.max(0, Number(pct)));
+            const remaining =
+              b.remainingQty !== undefined && b.remainingQty !== null
+                ? Number(b.remainingQty)
+                : (Number(b.producedQty) || 0) - (Number(b.soldQty) || 0);
             return (
               <div
                 key={b.id}
@@ -494,7 +507,7 @@ export default function MobileBatches() {
                     sellingPrice: Number(b.sellingPrice) || 0,
                     producedQty: prodQty,
                     soldQty: Number(b.soldQty) || 0,
-                    remainingQty: Number(b.remainingQty) || 0,
+                    remainingQty: remaining,
                   });
                 }}
               >
@@ -508,7 +521,7 @@ export default function MobileBatches() {
                 <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-gray-100 dark:border-gray-800 text-sm">
                   <div>
                     <div className="text-xs text-gray-500">Produced</div>
-                    <div className="font-semibold text-gray-900 dark:text-white">{b.producedQty} KG</div>
+                    <div className="font-semibold text-gray-900 dark:text-white">{Number(b.producedQty).toFixed(2)} KG</div>
                   </div>
                   <div>
                     <div className="text-xs text-gray-500">Wax Stock</div>
@@ -518,12 +531,14 @@ export default function MobileBatches() {
                   </div>
                   <div className="text-right">
                     <div className="text-xs text-gray-500">Remaining</div>
-                    <div className="font-semibold text-orange-600">{Math.max(0, (Number(b.producedQty) || 0) - (Number(b.soldQty) || 0)).toFixed(2)} KG</div>
+                    <div className={`font-semibold ${remaining < -0.005 ? 'text-rose-600 dark:text-rose-400' : 'text-orange-600'}`}>
+                      {remaining.toFixed(2)} KG
+                    </div>
                   </div>
                 </div>
                 <div className="mt-3 flex items-center gap-2">
                   <div className="flex-1 h-2 bg-gray-200 rounded-full overflow-hidden dark:bg-gray-700">
-                    <div className="h-full bg-emerald-500" style={{ width: `${pct}%` }} />
+                    <div className={`h-full ${Number(pct) > 100 ? 'bg-rose-500' : 'bg-emerald-500'}`} style={{ width: `${barWidth}%` }} />
                   </div>
                   <span className="text-xs text-gray-500 font-medium">{pct}% Sold</span>
                 </div>
@@ -666,19 +681,11 @@ export default function MobileBatches() {
                   <input
                     type="number"
                     step="any"
-                    required
+                    readOnly
                     value={editBatch.waxInitialQty}
-                    onChange={(e) => {
-                      const newInit = parseFloat(e.target.value) || 0;
-                      const prod = Number(editBatch.producedQty) || 0;
-                      setEditBatch({
-                        ...editBatch,
-                        waxInitialQty: (e.target.value === '' ? '' : newInit) as any,
-                        waxStock: newInit - prod,
-                      });
-                    }}
-                    className="mt-1 w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950 dark:text-white"
+                    className="mt-1 w-full rounded-xl border border-gray-200 bg-gray-50 p-2.5 text-sm text-gray-500 cursor-not-allowed dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400"
                   />
+                  <p className="mt-1 text-[10px] text-gray-500">Ledger-managed via Purchase / Batch Creation</p>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Wax Rate (₹)</label>
@@ -696,11 +703,11 @@ export default function MobileBatches() {
                   <input
                     type="number"
                     step="any"
-                    required
+                    readOnly
                     value={editBatch.waxStock !== undefined && editBatch.waxStock !== null ? editBatch.waxStock : 0}
-                    onChange={(e) => setEditBatch({ ...editBatch, waxStock: (e.target.value === '' ? '' : parseFloat(e.target.value)) as any })}
-                    className="mt-1 w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950 dark:text-white font-medium"
+                    className="mt-1 w-full rounded-xl border border-gray-200 bg-gray-50 p-2.5 text-sm text-gray-500 cursor-not-allowed dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400 font-medium"
                   />
+                  <p className="mt-1 text-[10px] text-gray-500">Ledger-managed via Production Consumption</p>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Candle Selling Price (₹)</label>
@@ -718,30 +725,22 @@ export default function MobileBatches() {
                   <input
                     type="number"
                     step="any"
-                    required
+                    readOnly
                     value={editBatch.producedQty}
-                    onChange={(e) => {
-                      const newProd = parseFloat(e.target.value) || 0;
-                      const init = Number(editBatch.waxInitialQty) || 0;
-                      setEditBatch({
-                        ...editBatch,
-                        producedQty: (e.target.value === '' ? '' : newProd) as any,
-                        waxStock: init - newProd,
-                      });
-                    }}
-                    className="mt-1 w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950 dark:text-white"
+                    className="mt-1 w-full rounded-xl border border-gray-200 bg-gray-50 p-2.5 text-sm text-gray-500 cursor-not-allowed dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400"
                   />
+                  <p className="mt-1 text-[10px] text-gray-500">Ledger-managed via Production Runs</p>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Candles Sold (KG)</label>
                   <input
                     type="number"
                     step="0.01"
-                    required
+                    readOnly
                     value={editBatch.soldQty}
-                    onChange={(e) => setEditBatch({ ...editBatch, soldQty: parseFloat(e.target.value) || 0 })}
-                    className="mt-1 w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950 dark:text-white"
+                    className="mt-1 w-full rounded-xl border border-gray-200 bg-gray-50 p-2.5 text-sm text-gray-500 cursor-not-allowed dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400"
                   />
+                  <p className="mt-1 text-[10px] text-gray-500">Ledger-managed via Sales &amp; Returns</p>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Status</label>

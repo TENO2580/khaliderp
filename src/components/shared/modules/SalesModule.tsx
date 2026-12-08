@@ -51,7 +51,7 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
   const [paymentMethod, setPaymentMethod] = useState('CREDIT');
   const [paidAmount, setPaidAmount] = useState<number | ''>('');
   const [items, setItems] = useState<any[]>([
-    { productId: '', quantity: 10, unitPrice: 350, gstRate: 18 },
+    { productId: '', quantity: 10, unitPrice: 350, gstRate: 0 },
   ]);
   const [editFormData, setEditFormData] = useState({
     batchUsed: '',
@@ -61,6 +61,7 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
     productId: '',
     weightPerUnit: 0,
     totalWeightKg: 0,
+    returnedQty: 0,
     productionCostPerUnit: 0,
     profitAmt: 0,
     mrp: 0,
@@ -275,12 +276,15 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
           totalAmount: editFormData.totalAmount,
           outstanding: calcOutstanding,
           creditAmount: calcOutstanding,
-          quantity: items[0].quantity,
+          quantity: Number(items[0].quantity) || 0,
+          weightPerUnit: Number(editFormData.weightPerUnit) || 0,
+          returnedQty: Number(editFormData.returnedQty) || 0,
           notes: {
             productId: editFormData.productId,
             type: editFormData.type,
             weightPerUnit: editFormData.weightPerUnit,
             quantityUnits: Number(items[0].quantity) || 0,
+            returnedQty: Number(editFormData.returnedQty) || 0,
             totalWeightKg: editFormData.totalWeightKg,
             productionCostPerUnit: editFormData.productionCostPerUnit,
             productionCost: editFormData.productionCost,
@@ -402,8 +406,9 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
         deliveryDate: safeDateStr(order.deliveryDate),
         type: String(data.type || ''),
         productId: String(data.productId || order.items?.[0]?.productId || ''),
-        weightPerUnit: Number(data.weightPerUnit) || 0,
-        totalWeightKg: Number(data.totalWeightKg) || 0,
+        weightPerUnit: Number(order.items?.[0]?.weightPerUnit ?? data.weightPerUnit) || 0,
+        totalWeightKg: Number(order.items?.[0]?.totalWeightKg ?? data.totalWeightKg) || 0,
+        returnedQty: Number(order.items?.[0]?.returnedQty ?? data.returnedQty) || 0,
         productionCostPerUnit: Number(data.productionCostPerUnit) || 0,
         profitAmt: Number(data.profitAmt) || 0,
         mrp: Number(data.mrp) || 0,
@@ -425,7 +430,7 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
           productId: String(data.productId || order.items?.[0]?.productId || ''),
           quantity: parsedQty || '',
           unitPrice: parsedPrice || 0,
-          gstRate: order.items?.[0]?.gstRate || 18,
+          gstRate: 0,
         }
       ]);
       setEditId(order.id);
@@ -767,7 +772,10 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
           onStatusChange={setStatusFilter}
           statusOptions={[
             { label: 'Pending', value: 'PENDING' },
+            { label: 'Confirmed', value: 'CONFIRMED' },
             { label: 'Delivered', value: 'DELIVERED' },
+            { label: 'Partially Returned', value: 'PARTIALLY_RETURNED' },
+            { label: 'Returned', value: 'RETURNED' },
             { label: 'Cancelled', value: 'CANCELLED' }
           ]}
           onAddClick={() => {
@@ -775,7 +783,7 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
             setCustomerId('');
             setPaymentMethod('CREDIT');
             setPaidAmount('');
-            setItems([{ productId: products[0]?.product?.id || products[0]?.id || '', quantity: '', unitPrice: 350, gstRate: 18 }]);
+            setItems([{ productId: products[0]?.product?.id || products[0]?.id || '', quantity: '', unitPrice: 350, gstRate: 0 }]);
             setEditFormData({
               batchUsed: '',
               orderDate: new Date().toISOString().split('T')[0],
@@ -784,6 +792,7 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
               productId: '',
               weightPerUnit: 0,
               totalWeightKg: 0,
+              returnedQty: 0,
               productionCostPerUnit: 0,
               profitAmt: 0,
               mrp: 0,
@@ -821,7 +830,7 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
               setCustomerId('');
               setPaymentMethod('CREDIT');
               setPaidAmount('');
-              setItems([{ productId: products[0]?.product?.id || products[0]?.id || '', quantity: '', unitPrice: 350, gstRate: 18 }]);
+              setItems([{ productId: products[0]?.product?.id || products[0]?.id || '', quantity: '', unitPrice: 350, gstRate: 0 }]);
               setEditFormData({
                 batchUsed: '',
                 orderDate: new Date().toISOString().split('T')[0],
@@ -830,6 +839,7 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
                 productId: '',
                 weightPerUnit: 0,
                 totalWeightKg: 0,
+                returnedQty: 0,
                 productionCostPerUnit: 0,
                 profitAmt: 0,
                 mrp: 0,
@@ -862,8 +872,9 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
               { label: 'Ready', value: 'READY' },
               { label: 'Dispatched', value: 'DISPATCHED' },
               { label: 'Delivered', value: 'DELIVERED' },
-              { label: 'Cancelled', value: 'CANCELLED' },
+              { label: 'Partially Returned', value: 'PARTIALLY_RETURNED' },
               { label: 'Returned', value: 'RETURNED' },
+              { label: 'Cancelled', value: 'CANCELLED' },
             ]}
             enableInlineEdit={true}
             onBatchSave={handleBatchSave}
@@ -896,10 +907,11 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
                 <div className="flex items-center gap-2">
                   <span className={`px-2 py-1 rounded-full text-xs font-medium ${
                     order.status === 'DELIVERED' ? 'bg-emerald-100 text-emerald-800' :
-                    order.status === 'CANCELLED' ? 'bg-red-100 text-red-800' :
+                    order.status === 'PARTIALLY_RETURNED' ? 'bg-orange-100 text-orange-800' :
+                    order.status === 'RETURNED' || order.status === 'CANCELLED' ? 'bg-red-100 text-red-800' :
                     'bg-blue-100 text-blue-800'
                   }`}>
-                    {order.status}
+                    {order.status.replace(/_/g, ' ')}
                   </span>
                   <button
                     onClick={(e) => {
@@ -1219,22 +1231,68 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Order Status</label>
-                <select
-                  value={editFormData.status}
-                  onChange={(e) => setEditFormData({ ...editFormData, status: e.target.value })}
-                  className="mt-1 w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950 dark:text-white"
-                >
-                  <option value="PENDING">Pending</option>
-                  <option value="CONFIRMED">Confirmed</option>
-                  <option value="IN_PRODUCTION">In Production</option>
-                  <option value="READY">Ready</option>
-                  <option value="DISPATCHED">Dispatched</option>
-                  <option value="DELIVERED">Delivered</option>
-                  <option value="CANCELLED">Cancelled</option>
-                  <option value="RETURNED">Returned</option>
-                </select>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Order Status</label>
+                  <select
+                    value={editFormData.status}
+                    onChange={(e) => {
+                      const nextStatus = e.target.value;
+                      const orderedQty = Number(items?.[0]?.quantity) || 0;
+                      const nextReturned =
+                        nextStatus === 'RETURNED' || nextStatus === 'CANCELLED'
+                          ? orderedQty
+                          : nextStatus === 'PARTIALLY_RETURNED'
+                          ? editFormData.returnedQty
+                          : 0;
+                      setEditFormData({ ...editFormData, status: nextStatus, returnedQty: nextReturned });
+                    }}
+                    className="mt-1 w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950 dark:text-white"
+                  >
+                    <option value="PENDING">Pending</option>
+                    <option value="CONFIRMED">Confirmed</option>
+                    <option value="IN_PRODUCTION">In Production</option>
+                    <option value="READY">Ready</option>
+                    <option value="DISPATCHED">Dispatched</option>
+                    <option value="DELIVERED">Delivered</option>
+                    <option value="PARTIALLY_RETURNED">Partially Returned</option>
+                    <option value="RETURNED">Returned</option>
+                    <option value="CANCELLED">Cancelled</option>
+                  </select>
+                </div>
+
+                {isEdit && (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">
+                      Returned Units (of {Number(items?.[0]?.quantity) || 0})
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max={Number(items?.[0]?.quantity) || 0}
+                      step="any"
+                      disabled={editFormData.status === 'CANCELLED' || editFormData.status === 'RETURNED'}
+                      value={editFormData.returnedQty ?? 0}
+                      onChange={(e) => {
+                        const raw = e.target.value === '' ? 0 : Math.max(0, Number(e.target.value));
+                        const orderedQty = Number(items?.[0]?.quantity) || 0;
+                        const clamped = Math.min(raw, orderedQty);
+                        setEditFormData({ ...editFormData, returnedQty: clamped });
+                      }}
+                      className="mt-1 w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950 dark:text-white disabled:opacity-50"
+                    />
+                    <p className="text-[10px] text-gray-500 mt-1">
+                      Net Active Stock Held:{' '}
+                      {(
+                        (editFormData.status === 'CANCELLED' || editFormData.status === 'RETURNED'
+                          ? 0
+                          : Math.max(0, (Number(items?.[0]?.quantity) || 0) - (Number(editFormData.returnedQty) || 0))) *
+                        (Number(editFormData.weightPerUnit) || 0)
+                      ).toFixed(2)}{' '}
+                      KG
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="flex justify-end gap-3 pt-6 border-t border-gray-100 dark:border-gray-800">

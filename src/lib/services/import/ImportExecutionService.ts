@@ -1,7 +1,13 @@
+import crypto from 'crypto';
 import prisma from '@/lib/db';
 import { ValidatedRow } from './DataValidationService';
 import { BatchResolutionService, BatchResolutionOption } from './BatchResolutionService';
-import { logActivity } from '@/lib/activity-logger';
+import {
+  getNextCustomerCodeNumber,
+  normalizeCustomerNameKey,
+  normalizeWhitespace,
+} from '@/lib/customer-dedup';
+import { SalesStockService } from '@/lib/services/inventory';
 
 export interface ImportExecutionParams {
   validatedRows: ValidatedRow[];
@@ -38,21 +44,35 @@ export interface ImportExecutionResult {
 }
 
 export class ImportExecutionService {
+  private static buildRowRequestId(
+    fileName: string,
+    rowIndex: number,
+    customerKey: string,
+    orderDate: string,
+    quantity: number,
+    sellingCost: number
+  ): string {
+    const hash = crypto
+      .createHash('sha256')
+      .update(`${fileName}|${rowIndex}|${customerKey}|${orderDate}|${quantity}|${sellingCost}`)
+      .digest('hex')
+      .slice(0, 20);
+    return `IMPORT:${hash}`;
+  }
+
   /**
-   * Execute bulk import safely in transactional batches
+   * Execute bulk import safely inside transactions using unified FIFO stock allocation and idempotency.
    */
   static async executeImport(params: ImportExecutionParams): Promise<ImportExecutionResult> {
     const { validatedRows, mode, batchResolutions = {}, fileName, fileSize, mappingUsed, options, user } = params;
 
-    // 1. Generate unique Import ID
     const historyCount = await prisma.importHistory.count();
     const importId = `IMP-2026-${String(historyCount + 1).padStart(4, '0')}`;
 
-    // 2. Resolve batches
     const resolvedBatchMap = await BatchResolutionService.applyBatchResolutions(batchResolutions, user?.id);
 
-    // Also get all DB batches for fast lookup
     const allDbBatches = await prisma.batch.findMany({
+      where: { isArchived: false },
       select: { id: true, batchNumber: true, remainingQty: true },
     });
     const batchLookup = new Map<string, { id: string; batchNumber: string }>();
@@ -60,29 +80,19 @@ export class ImportExecutionService {
       batchLookup.set(b.batchNumber.toUpperCase().trim(), b);
     }
 
-    // 3. Pre-fetch default product or products
     const defaultProduct = await prisma.product.findFirst();
     const allProducts = await prisma.product.findMany();
 
-    // Initial order count for unique order numbers
-    const lastOrder = await prisma.salesOrder.findFirst({
-      orderBy: { orderNumber: 'desc' },
-      select: { orderNumber: true },
-    });
-    let currentOrderSequence = 0;
-    if (lastOrder && lastOrder.orderNumber) {
-      const match = lastOrder.orderNumber.match(/\d+$/);
-      if (match) currentOrderSequence = parseInt(match[0], 10);
-    }
+    let currentOrderSequence = (await SalesStockService.getNextOrderSequence(prisma, 'SO-2026-')) - 1;
 
-    // 4. Pre-fetch / prepare customers
-    const customerNameMap = new Map<string, string>(); // name.toLowerCase() -> customerId
+    const customerNameMap = new Map<string, string>();
     const existingCustomers = await prisma.customer.findMany({
-      select: { id: true, name: true },
+      select: { id: true, customerId: true, name: true },
     });
     for (const c of existingCustomers) {
-      customerNameMap.set(c.name.toLowerCase().trim(), c.id);
+      customerNameMap.set(normalizeCustomerNameKey(c.name), c.id);
     }
+    let nextCustomerNumber = getNextCustomerCodeNumber(existingCustomers, existingCustomers.length);
 
     let createdCount = 0;
     let updatedCount = 0;
@@ -92,7 +102,6 @@ export class ImportExecutionService {
     const errorRecords: any[] = [];
     const importedSampleRows: any[] = [];
 
-    // Filter valid rows only (failed validation rows recorded as FAILED)
     const validRowsToProcess: ValidatedRow[] = [];
     for (const row of validatedRows) {
       if (!row.isValid) {
@@ -115,14 +124,11 @@ export class ImportExecutionService {
       }
     }
 
-    // 5. Process in chunks of 50
-    const CHUNK_SIZE = 50;
-    for (let i = 0; i < validRowsToProcess.length; i += CHUNK_SIZE) {
-      const chunk = validRowsToProcess.slice(i, i + CHUNK_SIZE);
-
-      await prisma.$transaction(async (tx) => {
-        for (const row of chunk) {
-          try {
+    for (const row of validRowsToProcess) {
+      let cachedCustomerEntry: [string, string] | null = null;
+      await prisma
+        .$transaction(
+          async (tx) => {
             const {
               customerName,
               batchUsed,
@@ -141,43 +147,44 @@ export class ImportExecutionService {
               unmappedFields,
             } = row.normalizedData;
 
-            // Resolve / Create Customer
-            const custKey = customerName.toLowerCase().trim();
+            const cleanCustomerName = normalizeWhitespace(customerName);
+            const custKey = normalizeCustomerNameKey(cleanCustomerName);
             let customerId = customerNameMap.get(custKey);
             if (!customerId) {
-              const custCount = await tx.customer.count();
-              const customerIdCode = `CUST-${String(custCount + 1).padStart(4, '0')}`;
+              const customerIdCode = `CUST-${String(nextCustomerNumber).padStart(4, '0')}`;
+              nextCustomerNumber++;
               const newCustomer = await tx.customer.create({
                 data: {
                   customerId: customerIdCode,
-                  name: customerName,
+                  name: cleanCustomerName,
                   notes: 'Created automatically during Order Import',
                 },
               });
               customerId = newCustomer.id;
-              customerNameMap.set(custKey, customerId);
+              cachedCustomerEntry = [custKey, customerId];
             }
 
-            // Find matching product by type
-            const matchedProduct = allProducts.find((p) =>
-              p.name.toLowerCase().includes(type.toLowerCase()) || type.toLowerCase().includes(p.name.toLowerCase())
-            ) || defaultProduct;
+            const matchedProduct =
+              allProducts.find(
+                (p) =>
+                  p.name.toLowerCase().includes(type.toLowerCase()) ||
+                  type.toLowerCase().includes(p.name.toLowerCase())
+              ) || defaultProduct;
             const productId = matchedProduct?.id || '';
 
-            // Handle Batch references
             const batchNames = BatchResolutionService.splitBatchNames(batchUsed);
-            const batchIds: string[] = [];
+            const preferredBatchIds: string[] = [];
             const finalBatchDisplayNames: string[] = [];
 
             for (const bName of batchNames) {
               const resolved = resolvedBatchMap[bName];
               if (resolved?.batchId) {
-                batchIds.push(resolved.batchId);
+                preferredBatchIds.push(resolved.batchId);
                 finalBatchDisplayNames.push(resolved.batchNumber);
               } else {
                 const dbMatch = batchLookup.get(bName.toUpperCase().trim());
                 if (dbMatch) {
-                  batchIds.push(dbMatch.id);
+                  preferredBatchIds.push(dbMatch.id);
                   finalBatchDisplayNames.push(dbMatch.batchNumber);
                 } else {
                   finalBatchDisplayNames.push(bName);
@@ -185,13 +192,14 @@ export class ImportExecutionService {
               }
             }
 
-            const batchDisplayStr = finalBatchDisplayNames.length > 0 ? finalBatchDisplayNames.join(', ') : batchUsed;
+            const batchDisplayStr =
+              finalBatchDisplayNames.length > 0 ? finalBatchDisplayNames.join(', ') : batchUsed;
 
-            const calculatedTotalSellingCost = (quantity > 0 && sellingCost > 0)
-              ? Math.round(quantity * sellingCost * 100) / 100
-              : (totalSellingCost || sellingCost);
+            const calculatedTotalSellingCost =
+              quantity > 0 && sellingCost > 0
+                ? Math.round(quantity * sellingCost * 100) / 100
+                : totalSellingCost || sellingCost;
 
-            // Notes metadata
             const notesObj = {
               type,
               productId,
@@ -215,10 +223,33 @@ export class ImportExecutionService {
             const orderDateObj = new Date(orderDate);
             const deliveryDateObj = deliveryDate ? new Date(deliveryDate) : null;
 
-            // DUPLICATE HANDLING & IMPORT MODES
+            const requestId = this.buildRowRequestId(
+              fileName,
+              row.rowIndex,
+              custKey,
+              orderDate,
+              quantity,
+              sellingCost
+            );
+
+            const existingIdempotent = await tx.salesOrder.findUnique({
+              where: { requestId },
+              select: { id: true, orderNumber: true },
+            });
+            if (existingIdempotent) {
+              skippedCount++;
+              rowResults.push({
+                rowIndex: row.rowIndex,
+                customerName,
+                orderNumber: existingIdempotent.orderNumber,
+                action: 'SKIPPED',
+                error: 'Idempotent skip - row already imported with same fingerprint',
+              });
+              return;
+            }
+
             if (row.isDuplicate) {
               if (mode === 'ADD_NEW') {
-                // Skip duplicate
                 skippedCount++;
                 rowResults.push({
                   rowIndex: row.rowIndex,
@@ -226,56 +257,33 @@ export class ImportExecutionService {
                   action: 'SKIPPED',
                   error: 'Duplicate detected - skipped in Add New mode',
                 });
-                continue;
+                return;
               } else if (mode === 'UPDATE_EXISTING' || mode === 'ADD_AND_UPDATE') {
-                // Find existing order
                 let existingOrder = null;
                 if (row.existingOrderId) {
                   existingOrder = await tx.salesOrder.findUnique({
                     where: { id: row.existingOrderId },
                   });
                 }
-
                 if (!existingOrder) {
                   existingOrder = await tx.salesOrder.findFirst({
-                    where: {
-                      customerId,
-                      orderDate: orderDateObj,
-                    },
+                    where: { customerId, orderDate: orderDateObj },
                   });
                 }
 
                 if (existingOrder) {
-                  await tx.salesOrder.update({
-                    where: { id: existingOrder.id },
-                    data: {
-                      deliveryDate: deliveryDateObj,
-                      subtotal: calculatedTotalSellingCost,
-                      totalAmount: calculatedTotalSellingCost,
-                      creditAmount: credit !== undefined ? credit : existingOrder.creditAmount,
-                      outstanding: credit !== undefined ? credit : existingOrder.outstanding,
-                      status: status as any,
-                      notes: JSON.stringify(notesObj),
-                    },
+                  await SalesStockService.updateSalesOrder(tx, {
+                    orderId: existingOrder.id,
+                    userId: user?.id ?? null,
+                    deliveryDate: deliveryDateObj,
+                    status: status as any,
+                    quantity,
+                    weightPerUnit: 1,
+                    totalAmount: calculatedTotalSellingCost,
+                    outstanding: credit !== undefined ? credit : existingOrder.outstanding,
+                    creditAmount: credit !== undefined ? credit : existingOrder.creditAmount,
+                    notes: notesObj,
                   });
-
-                  // Update or recreate order item
-                  await tx.salesOrderItem.deleteMany({
-                    where: { orderId: existingOrder.id },
-                  });
-
-                  if (productId) {
-                    await tx.salesOrderItem.create({
-                      data: {
-                        orderId: existingOrder.id,
-                        productId,
-                        batchId: batchIds[0] || null,
-                        quantity,
-                        unitPrice: sellingCost,
-                        amount: calculatedTotalSellingCost,
-                      },
-                    });
-                  }
 
                   updatedCount++;
                   rowResults.push({
@@ -284,13 +292,12 @@ export class ImportExecutionService {
                     orderNumber: existingOrder.orderNumber,
                     action: 'UPDATED',
                   });
-                  continue;
+                  return;
                 }
               }
             }
 
             if (mode === 'UPDATE_EXISTING') {
-              // Row does not exist in UPDATE_EXISTING mode -> Skip
               skippedCount++;
               rowResults.push({
                 rowIndex: row.rowIndex,
@@ -298,55 +305,54 @@ export class ImportExecutionService {
                 action: 'SKIPPED',
                 error: 'Order does not exist in database',
               });
-              continue;
+              return;
             }
 
-            // CREATE NEW SALES ORDER
+            if (!productId) {
+              throw new Error('No product available for imported sales item');
+            }
+
             currentOrderSequence++;
             const orderNumber = `SO-2026-${String(currentOrderSequence).padStart(4, '0')}`;
+            const unitPrice = quantity > 0 ? calculatedTotalSellingCost / quantity : sellingCost;
 
-            const createdOrder = await tx.salesOrder.create({
-              data: {
-                orderNumber,
-                customerId,
-                orderDate: orderDateObj,
-                deliveryDate: deliveryDateObj,
-                subtotal: calculatedTotalSellingCost,
-                totalAmount: calculatedTotalSellingCost,
-                creditAmount: credit !== undefined ? credit : 0,
-                outstanding: credit !== undefined ? credit : 0,
-                status: status as any,
-                notes: JSON.stringify(notesObj),
-                createdBy: user?.name || user?.email || 'System Import',
-              },
-            });
-
-            // Create Order Item
-            if (productId) {
-              await tx.salesOrderItem.create({
-                data: {
-                  orderId: createdOrder.id,
+            const { order: createdOrder } = await SalesStockService.createSalesOrder(tx, {
+              orderNumber,
+              customerId,
+              orderDate: orderDateObj,
+              deliveryDate: deliveryDateObj,
+              status: (status as any) || 'DELIVERED',
+              paymentMethod: credit && credit > 0 ? 'CREDIT' : 'CASH',
+              paidAmount:
+                credit !== undefined ? Math.max(0, calculatedTotalSellingCost - credit) : calculatedTotalSellingCost,
+              notesObj,
+              requestId,
+              createdBy: user?.id ?? null,
+              createdByName: user?.name || user?.email || 'System Import',
+              items: [
+                {
                   productId,
-                  batchId: batchIds[0] || null,
                   quantity,
-                  unitPrice: sellingCost,
-                  amount: calculatedTotalSellingCost,
+                  weightPerUnit: 1,
+                  unitPrice,
+                  discount: 0,
+                  preferredBatchIds,
                 },
-              });
-            }
+              ],
+            });
 
             createdCount++;
             rowResults.push({
               rowIndex: row.rowIndex,
               customerName,
-              orderNumber,
+              orderNumber: createdOrder.orderNumber,
               action: 'CREATED',
             });
 
             if (importedSampleRows.length < 15) {
               importedSampleRows.push({
                 row: row.rowIndex,
-                orderNumber,
+                orderNumber: createdOrder.orderNumber,
                 customerName,
                 orderDate,
                 type,
@@ -355,28 +361,34 @@ export class ImportExecutionService {
                 status,
               });
             }
-          } catch (err: any) {
-            failedCount++;
-            rowResults.push({
-              rowIndex: row.rowIndex,
-              customerName: row.normalizedData.customerName || 'Unknown',
-              action: 'FAILED',
-              error: err.message || 'Database error during insertion',
-            });
-            errorRecords.push({
-              row: row.rowIndex,
-              customer: row.normalizedData.customerName,
-              data: row.rawRow,
-              errors: [{ field: 'Database', message: err.message || 'Insertion failed' }],
-            });
+          },
+          { maxWait: 10000, timeout: 30000 }
+        )
+        .then(() => {
+          if (cachedCustomerEntry) {
+            customerNameMap.set(cachedCustomerEntry[0], cachedCustomerEntry[1]);
           }
-        }
-      });
+        })
+        .catch((err: any) => {
+          failedCount++;
+          rowResults.push({
+            rowIndex: row.rowIndex,
+            customerName: row.normalizedData.customerName || 'Unknown',
+            action: 'FAILED',
+            error: err.message || 'Database error during insertion',
+          });
+          errorRecords.push({
+            row: row.rowIndex,
+            customer: row.normalizedData.customerName,
+            data: row.rawRow,
+            errors: [{ field: 'Database', message: err.message || 'Insertion failed' }],
+          });
+        });
     }
 
-    const overallStatus = failedCount === 0 ? 'COMPLETED' : createdCount + updatedCount > 0 ? 'PARTIAL' : 'FAILED';
+    const overallStatus =
+      failedCount === 0 ? 'COMPLETED' : createdCount + updatedCount > 0 ? 'PARTIAL' : 'FAILED';
 
-    // 6. Record in ImportHistory
     await prisma.importHistory.create({
       data: {
         importId,
@@ -406,7 +418,6 @@ export class ImportExecutionService {
       },
     });
 
-    // 7. Log Activity
     try {
       await prisma.activityLog.create({
         data: {

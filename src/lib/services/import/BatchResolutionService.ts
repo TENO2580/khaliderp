@@ -1,4 +1,5 @@
 import prisma from '@/lib/db';
+import { PurchaseWaxService } from '@/lib/services/inventory';
 
 export interface BatchItemResolution {
   rawName: string;
@@ -24,9 +25,6 @@ export interface BatchResolutionOption {
 }
 
 export class BatchResolutionService {
-  /**
-   * Split multiple batch names from text like "BATCH ZERO, BATCH ONE" or "BATCH ZERO + BATCH ONE"
-   */
   static splitBatchNames(batchStr: string): string[] {
     if (!batchStr) return [];
     return batchStr
@@ -35,15 +33,13 @@ export class BatchResolutionService {
       .filter(Boolean);
   }
 
-  /**
-   * Check all batch names in the dataset against database
-   */
   static async resolveBatches(batchStrings: string[]): Promise<{
     existingBatches: { id: string; batchNumber: string; remainingQty: number }[];
     unknownBatches: UnknownBatchSummary[];
     resolvedMap: Record<string, BatchItemResolution>;
   }> {
     const dbBatches = await prisma.batch.findMany({
+      where: { isArchived: false },
       select: {
         id: true,
         batchNumber: true,
@@ -110,54 +106,52 @@ export class BatchResolutionService {
     };
   }
 
-  /**
-   * Apply batch resolution options (creating new batches or mapping to existing ones)
-   */
   static async applyBatchResolutions(
     resolutions: Record<string, BatchResolutionOption>,
     userId?: string
   ): Promise<Record<string, { batchId: string | null; batchNumber: string }>> {
     const finalMap: Record<string, { batchId: string | null; batchNumber: string }> = {};
 
-    for (const [rawName, option] of Object.entries(resolutions)) {
-      if (option.action === 'create') {
-        const batchNum = (option.newBatchDetails?.batchNumber || rawName).toUpperCase().trim();
-        // Check if already created
-        const existing = await prisma.batch.findUnique({
-          where: { batchNumber: batchNum },
-        });
+    await prisma.$transaction(
+      async (tx) => {
+        for (const [rawName, option] of Object.entries(resolutions)) {
+          if (option.action === 'create') {
+            const batchNum = (option.newBatchDetails?.batchNumber || rawName).toUpperCase().trim();
+            const existing = await tx.batch.findUnique({
+              where: { batchNumber: batchNum },
+            });
 
-        if (existing) {
-          finalMap[rawName] = { batchId: existing.id, batchNumber: existing.batchNumber };
-        } else {
-          // Create batch record
-          const created = await prisma.batch.create({
-            data: {
-              batchNumber: batchNum,
-              status: 'COMPLETED',
-              waxInitialQty: option.newBatchDetails?.initialQty || 1000,
-              producedQty: option.newBatchDetails?.initialQty || 1000,
-              remainingQty: option.newBatchDetails?.initialQty || 1000,
-              purchaseDate: new Date(),
-            },
-          });
-          finalMap[rawName] = { batchId: created.id, batchNumber: created.batchNumber };
+            if (existing) {
+              finalMap[rawName] = { batchId: existing.id, batchNumber: existing.batchNumber };
+            } else {
+              const initQty = Number(option.newBatchDetails?.initialQty || 1000);
+              const created = await PurchaseWaxService.createBatch(tx, {
+                batchNumber: batchNum,
+                purchaseDate: new Date(),
+                waxInitialQty: initQty,
+                waxStock: 0,
+                producedQty: initQty,
+                userId: userId ?? null,
+              });
+              finalMap[rawName] = { batchId: created.id, batchNumber: created.batchNumber };
+            }
+          } else if (option.action === 'map' && option.targetBatchId) {
+            const target = await tx.batch.findUnique({
+              where: { id: option.targetBatchId },
+              select: { id: true, batchNumber: true },
+            });
+            if (target) {
+              finalMap[rawName] = { batchId: target.id, batchNumber: target.batchNumber };
+            } else {
+              finalMap[rawName] = { batchId: null, batchNumber: rawName };
+            }
+          } else {
+            finalMap[rawName] = { batchId: null, batchNumber: rawName };
+          }
         }
-      } else if (option.action === 'map' && option.targetBatchId) {
-        const target = await prisma.batch.findUnique({
-          where: { id: option.targetBatchId },
-          select: { id: true, batchNumber: true },
-        });
-        if (target) {
-          finalMap[rawName] = { batchId: target.id, batchNumber: target.batchNumber };
-        } else {
-          finalMap[rawName] = { batchId: null, batchNumber: rawName };
-        }
-      } else {
-        // preserve_notes or skip
-        finalMap[rawName] = { batchId: null, batchNumber: rawName };
-      }
-    }
+      },
+      { maxWait: 10000, timeout: 30000 }
+    );
 
     return finalMap;
   }

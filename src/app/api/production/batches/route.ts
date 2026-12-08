@@ -2,9 +2,9 @@ import { NextRequest } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse, errorResponse } from '@/lib/middleware-server';
 import { NotificationService } from '@/lib/services/NotificationService';
+import { InventoryError, PurchaseWaxService } from '@/lib/services/inventory';
 
 export const dynamic = 'force-dynamic';
-
 
 export async function GET(req: NextRequest) {
   const { user, error } = await authenticateRequest(req);
@@ -14,13 +14,11 @@ export async function GET(req: NextRequest) {
   const limit = parseInt(url.searchParams.get('limit') || '50');
 
   const batches = await prisma.batch.findMany({
-    orderBy: [
-      { createdAt: 'asc' },
-      { batchNumber: 'asc' },
-    ],
+    where: { isArchived: false },
+    orderBy: [{ purchaseDate: 'asc' }, { createdAt: 'asc' }, { batchNumber: 'asc' }],
     take: limit,
-    include: { 
-      product: true, 
+    include: {
+      product: true,
       productions: true,
     },
   });
@@ -34,63 +32,38 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const { productId, producedQty, sellingPrice, notes, purchaseDate, waxInitialQty, waxRate, waxStock, batchNumber: providedBatchNumber } = body;
+    const {
+      productId,
+      producedQty,
+      sellingPrice,
+      purchaseDate,
+      waxInitialQty,
+      waxRate,
+      waxStock,
+      batchNumber: providedBatchNumber,
+      purchaseOrderId,
+      allocateFromWarehousePool,
+    } = body;
 
-    // Validation removed: User requested to allow creating a new batch even if the previous batch has remaining stock.
+    const batch = await prisma.$transaction(
+      async (tx) =>
+        PurchaseWaxService.createBatch(tx, {
+          batchNumber: providedBatchNumber,
+          productId,
+          purchaseOrderId,
+          allocateFromWarehousePool: Boolean(allocateFromWarehousePool),
+          purchaseDate: purchaseDate ? new Date(purchaseDate) : new Date(),
+          waxInitialQty: Number(waxInitialQty || 0),
+          waxRate: Number(waxRate || 0),
+          waxStock:
+            waxStock !== undefined && waxStock !== null && waxStock !== '' ? Number(waxStock) : undefined,
+          producedQty: Number(producedQty || 0),
+          sellingPrice: Number(sellingPrice || 0),
+          userId: user.id,
+        }),
+      { maxWait: 10000, timeout: 30000 }
+    );
 
-    const count = await prisma.batch.count();
-    const batchNumber = providedBatchNumber || `BATCH-${String(count).padStart(3, '0')}`;
-
-    const initialWaxQty = Number(waxInitialQty || 0);
-    const initialWaxStock = (waxStock !== undefined && waxStock !== null && waxStock !== '')
-      ? Number(waxStock)
-      : initialWaxQty;
-
-    if (
-      initialWaxQty < 0 ||
-      initialWaxStock < 0 ||
-      Number(producedQty || 0) < 0 ||
-      Number(sellingPrice || 0) < 0 ||
-      Number(waxRate || 0) < 0
-    ) {
-      return errorResponse('Negative values are not allowed', 400);
-    }
-
-    const batch = await prisma.batch.create({
-      data: {
-        batchNumber,
-        productId,
-        producedQty: Number(producedQty || 0),
-        remainingQty: Number(producedQty || 0),
-        sellingPrice: Number(sellingPrice || 0),
-        waxInitialQty: initialWaxQty,
-        waxRate: Number(waxRate || 0),
-        waxStock: initialWaxStock,
-        productionCost: initialWaxQty * Number(waxRate || 0),
-        status: 'IN_PRODUCTION',
-        purchaseDate: purchaseDate ? new Date(purchaseDate) : new Date(),
-      },
-      include: { product: true },
-    });
-
-    // Automatically sync the waxRate to the Unit Economics profile
-    if (waxRate !== undefined && waxRate !== null) {
-      try {
-        const defaultProfile = await prisma.costingProfile.findFirst({
-          orderBy: { updatedAt: 'desc' }
-        });
-        if (defaultProfile) {
-          await prisma.costingProfile.update({
-            where: { id: defaultProfile.id },
-            data: { waxCost: Number(waxRate) }
-          });
-        }
-      } catch (profileErr) {
-        console.error("Failed to sync waxRate to CostingProfile", profileErr);
-      }
-    }
-
-    // Fire Notification asynchronously
     NotificationService.broadcastToRole('PRODUCTION_MANAGER', {
       module: 'PRODUCTION',
       category: 'BATCH_STARTED',
@@ -106,6 +79,9 @@ export async function POST(req: NextRequest) {
 
     return jsonResponse(batch, 201, 'Batch created successfully');
   } catch (err: any) {
+    if (err instanceof InventoryError) {
+      return errorResponse(err.message, err.statusCode);
+    }
     return errorResponse(err.message || 'Failed to create batch', 400);
   }
 }

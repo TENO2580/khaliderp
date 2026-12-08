@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse, errorResponse } from '@/lib/middleware-server';
+import { InventorySummaryService, round2 } from '@/lib/services/inventory';
 
 export const dynamic = 'force-dynamic';
 
@@ -102,8 +103,10 @@ export async function GET(req: NextRequest) {
     const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
     const sixMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 5, 1);
 
-    // Using Raw SQL for instant single-roundtrip performance
-    const rawData: any = await prisma.$queryRaw`
+    // Fetch unified inventory summary alongside period SQL KPIs in parallel
+    const [unifiedInventory, rawData]: [any, any] = await Promise.all([
+      InventorySummaryService.getSummary(prisma),
+      prisma.$queryRaw`
       SELECT 
         (SELECT COALESCE(SUM("totalAmount"), 0) FROM "sales_orders" WHERE "orderDate" >= ${todayStart} AND "orderDate" <= ${todayEnd} AND "status" NOT IN ('CANCELLED', 'RETURNED')) as "todaysSales",
         (SELECT COALESCE(SUM("totalAmount"), 0) FROM "sales_orders" WHERE "orderDate" >= ${rangeStart} AND "orderDate" <= ${rangeEnd} AND "status" NOT IN ('CANCELLED', 'RETURNED')) as "periodSales",
@@ -115,35 +118,6 @@ export async function GET(req: NextRequest) {
         (SELECT COUNT(*) FROM "customers") as "totalCustomers",
         (SELECT COUNT(*) FROM "customers" WHERE "status" = 'ACTIVE') as "activeCustomers",
         (SELECT COALESCE(SUM("outstanding"), 0) FROM "sales_orders" WHERE "outstanding" > 0 AND "status" NOT IN ('CANCELLED', 'RETURNED')) as "outstandingCredit",
-        (SELECT COALESCE(SUM("waxInitialQty" - "producedQty"), 0) FROM "batches") as "waxStock",
-        (
-          SELECT GREATEST(
-            0,
-            COALESCE(
-              NULLIF((SELECT SUM("producedQty") FROM "batches"), 0),
-              (SELECT SUM("quantityProduced") FROM "productions"),
-              0
-            ) - (
-              SELECT COALESCE(
-                SUM(
-                  CASE 
-                    WHEN ("notes" IS NOT NULL AND "notes" != '' AND "notes"::text LIKE '%"totalWeightKg"%' AND ("notes"::jsonb ? 'totalWeightKg')) 
-                    THEN COALESCE(NULLIF(("notes"::jsonb->>'totalWeightKg'), '')::numeric, 0)
-                    ELSE (
-                      SELECT COALESCE(SUM(soi."quantity"), 0)
-                      FROM "sales_order_items" soi
-                      WHERE soi."orderId" = "sales_orders"."id"
-                    )
-                  END
-                ),
-                0
-              )
-              FROM "sales_orders"
-              WHERE "status" NOT IN ('CANCELLED', 'RETURNED')
-            )
-          )
-        ) as "finishedGoodsStock",
-        (SELECT COALESCE(SUM(("waxStock" * "waxRate") + COALESCE("remainingQty" * (("waxInitialQty" - "waxStock") * "waxRate") / NULLIF("producedQty", 0), 0)), 0) FROM "batches") as "inventoryValue",
         (SELECT COALESCE(SUM("quantityProduced"), 0) FROM "productions" WHERE "date" >= ${todayStart} AND "date" <= ${todayEnd}) as "productionToday",
         (SELECT COALESCE(SUM("quantityProduced"), 0) FROM "productions" WHERE "date" >= ${rangeStart} AND "date" <= ${rangeEnd}) as "productionPeriod",
         (SELECT COUNT(*) FROM "attendance" WHERE "date" >= ${todayStart} AND "date" <= ${todayEnd} AND "status" IN ('PRESENT', 'LATE')) as "employeeAttendanceToday",
@@ -151,7 +125,8 @@ export async function GET(req: NextRequest) {
         (SELECT COALESCE(SUM("amount"), 0) FROM "expenses" WHERE "date" >= ${prevRangeStart} AND "date" <= ${prevRangeEnd}) as "prevPeriodExpenses",
         (SELECT COALESCE(SUM(("notes"::jsonb->>'profitAmt')::numeric), 0) FROM "sales_orders" WHERE "orderDate" >= ${todayStart} AND "orderDate" <= ${todayEnd} AND "notes" IS NOT NULL AND "notes" != '' AND "status" NOT IN ('CANCELLED', 'RETURNED')) as "todaysSalesMargin",
         (SELECT COALESCE(SUM(("notes"::jsonb->>'profitAmt')::numeric), 0) FROM "sales_orders" WHERE "orderDate" >= ${rangeStart} AND "orderDate" <= ${rangeEnd} AND "notes" IS NOT NULL AND "notes" != '' AND "status" NOT IN ('CANCELLED', 'RETURNED')) as "periodSalesMargin"
-    `;
+    `,
+    ]);
 
     const row = rawData[0];
     const todaysSales = Number(row.todaysSales || 0);
@@ -159,9 +134,9 @@ export async function GET(req: NextRequest) {
     const periodExpenses = Number(row.periodExpenses || 0);
     const todaysExpenses = Number(row.todaysExpenses || 0);
     const periodProductionCost = Number(row.periodProductionCost || 0);
-    const waxStock = Number(row.waxStock || 0);
-    const finishedGoodsStock = Number(row.finishedGoodsStock || 0);
-    const inventoryValue = Number(row.inventoryValue || 0);
+    const waxStock = unifiedInventory.totals.batchWaxStockKg;
+    const finishedGoodsStock = unifiedInventory.totals.signedNetCandleRemainingKg;
+    const inventoryValue = unifiedInventory.totals.totalInventoryValue;
     const outstandingCredit = Number(row.outstandingCredit || 0);
     const productionToday = Number(row.productionToday || 0);
     const productionPeriod = Number(row.productionPeriod || 0);
@@ -184,7 +159,7 @@ export async function GET(req: NextRequest) {
     const expenseChange = prevPeriodExpenses > 0 ? Math.round(((periodExpenses - prevPeriodExpenses) / prevPeriodExpenses) * 100 * 10) / 10 : 0;
 
     // Charts queries filtered by selected period
-    const [salesTrendRows, topSales, expenseByCat, recentBatches, recentSales] = await Promise.all([
+    const [salesTrendRows, topSales, expenseByCat, recentSales] = await Promise.all([
       prisma.$queryRaw`
         SELECT date_trunc('month', "orderDate") as "monthDate", SUM("totalAmount") as "totalAmount"
         FROM "sales_orders"
@@ -204,11 +179,6 @@ export async function GET(req: NextRequest) {
         _sum: { amount: true },
         where: { date: { gte: rangeStart, lte: rangeEnd } },
         orderBy: { _sum: { amount: 'desc' } },
-      }),
-      prisma.batch.findMany({
-        take: 5,
-        orderBy: { purchaseDate: 'desc' },
-        select: { batchNumber: true, producedQty: true, soldQty: true },
       }),
       prisma.salesOrder.groupBy({
         by: ['orderDate'],
@@ -274,19 +244,20 @@ export async function GET(req: NextRequest) {
       dailySalesTrend.push({ date: dateStr, TotalSales: salesDayMap.get(dateStr) || 0 });
     }
 
-    // 5) Production vs Sales by batch
-    const productionVsSales = recentBatches
-      .map(b => ({
+    // 5) Production vs Sales by batch (canonical attributed sales, signed remaining)
+    const productionVsSales = unifiedInventory.batches
+      .slice(-5)
+      .map((b: any) => ({
         batchName: b.batchNumber,
         Produced: b.producedQty,
-        Sold: b.soldQty,
-      }))
-      .reverse();
+        Sold: b.totalAttributedSalesKg,
+        Remaining: b.remainingQty,
+      }));
 
-    // 6) Inventory health
+    // 6) Inventory health (exact signed balances from unified service)
     const inventoryHealth = [
-      { name: 'Wax Stock', amount: Math.round(waxStock) },
-      { name: 'Candle Remaining', amount: Math.round(finishedGoodsStock) },
+      { name: 'Wax Stock', amount: round2(waxStock) },
+      { name: 'Candle Remaining', amount: round2(finishedGoodsStock) },
     ];
 
     // 7) Period financials
@@ -310,20 +281,26 @@ export async function GET(req: NextRequest) {
         monthlyProfit: Math.round(periodProfit),
         monthlyExpenses: Math.round(periodExpenses),
         grossMargin,
-        currentWaxStock: Math.round(waxStock),
-        finishedGoodsStock: Math.round(finishedGoodsStock),
+        currentWaxStock: round2(waxStock),
+        finishedGoodsStock: round2(finishedGoodsStock),
+        signedFinishedGoodsStockKg: unifiedInventory.totals.signedNetCandleRemainingKg,
+        positiveBatchRemainingKg: unifiedInventory.totals.positiveBatchRemainingKg,
+        negativeBatchDiscrepancyKg: unifiedInventory.totals.negativeBatchDiscrepancyKg,
+        negativeBatchCount: unifiedInventory.totals.negativeBatchCount,
+        excessOversellKg: unifiedInventory.totals.totalExcessOversellKg,
         ordersPending,
         ordersDelivered,
         totalCustomers,
         activeCustomers,
         outstandingCredit: Math.round(outstandingCredit),
-        inventoryValue: Math.round(inventoryValue),
+        inventoryValue: round2(inventoryValue),
         productionToday: Math.round(productionToday),
         productionThisMonth: Math.round(productionPeriod),
         employeeAttendance: employeeAttendanceToday,
         salesChange,
         expenseChange,
       },
+      inventorySummary: unifiedInventory.totals,
       charts: {
         monthlyFinancials,
         customerOrders: topCustomers,

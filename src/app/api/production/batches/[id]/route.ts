@@ -1,6 +1,14 @@
 import { NextRequest } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse, errorResponse } from '@/lib/middleware-server';
+import {
+  ConflictError,
+  FIFO_EPSILON,
+  InventoryError,
+  InventoryLedgerService,
+  PurchaseWaxService,
+  round2,
+} from '@/lib/services/inventory';
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { user, error } = await authenticateRequest(req);
@@ -11,65 +19,113 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     const body = await req.json();
 
     if (
-      (body.waxInitialQty !== undefined && body.waxInitialQty < 0) ||
-      (body.waxRate !== undefined && body.waxRate < 0) ||
-      (body.waxStock !== undefined && body.waxStock < 0) ||
-      (body.sellingPrice !== undefined && body.sellingPrice < 0) ||
-      (body.producedQty !== undefined && body.producedQty < 0) ||
-      (body.soldQty !== undefined && body.soldQty < 0) ||
-      (body.remainingQty !== undefined && body.remainingQty < 0)
+      (body.waxInitialQty !== undefined && Number(body.waxInitialQty) < 0) ||
+      (body.waxRate !== undefined && Number(body.waxRate) < 0) ||
+      (body.waxStock !== undefined && Number(body.waxStock) < 0) ||
+      (body.sellingPrice !== undefined && Number(body.sellingPrice) < 0) ||
+      (body.producedQty !== undefined && Number(body.producedQty) < 0) ||
+      (body.soldQty !== undefined && Number(body.soldQty) < 0)
     ) {
-      return errorResponse('Negative values are not allowed', 400);
+      return errorResponse('Negative quantity or rate inputs are not allowed', 400);
     }
 
-    const existingBatch = await prisma.batch.findUnique({ where: { id } });
-    if (!existingBatch) return errorResponse('Batch not found', 404);
+    const batch = await prisma.$transaction(
+      async (tx) => {
+        const existingBatch = await tx.batch.findUnique({ where: { id } });
+        if (!existingBatch) throw new InventoryError('Batch not found', 404);
 
-    const producedQty = body.producedQty !== undefined ? Number(body.producedQty) : existingBatch.producedQty;
-    const soldQty = body.soldQty !== undefined ? Number(body.soldQty) : existingBatch.soldQty;
-    const remainingQty = Math.max(0, Number((producedQty - soldQty).toFixed(2)));
+        const mismatchFields: string[] = [];
+        if (
+          body.producedQty !== undefined &&
+          Math.abs(Number(body.producedQty) - Number(existingBatch.producedQty)) > FIFO_EPSILON
+        ) {
+          mismatchFields.push('producedQty');
+        }
+        if (
+          body.soldQty !== undefined &&
+          Math.abs(Number(body.soldQty) - Number(existingBatch.soldQty)) > FIFO_EPSILON
+        ) {
+          mismatchFields.push('soldQty');
+        }
+        if (
+          body.waxStock !== undefined &&
+          Math.abs(Number(body.waxStock) - Number(existingBatch.waxStock)) > FIFO_EPSILON
+        ) {
+          mismatchFields.push('waxStock');
+        }
+        if (
+          body.waxInitialQty !== undefined &&
+          Math.abs(Number(body.waxInitialQty) - Number(existingBatch.waxInitialQty)) > FIFO_EPSILON
+        ) {
+          mismatchFields.push('waxInitialQty');
+        }
 
-    const batch = await prisma.batch.update({
-      where: { id },
-      data: {
-        productId: body.productId || undefined,
-        purchaseDate: body.purchaseDate ? new Date(body.purchaseDate) : undefined,
-        waxInitialQty: body.waxInitialQty,
-        waxRate: body.waxRate,
-        waxStock: body.waxStock,
-        productionCost: (body.waxInitialQty !== undefined && body.waxRate !== undefined) ? (body.waxInitialQty * body.waxRate) : undefined,
-        sellingPrice: body.sellingPrice,
-        producedQty,
-        soldQty,
-        remainingQty,
-        status: body.status || (remainingQty <= 0 ? 'FULLY_SOLD' : (soldQty > 0 ? 'PARTIALLY_SOLD' : existingBatch.status)),
-      },
-    });
+        if (mismatchFields.length > 0) {
+          throw new ConflictError(
+            `Cannot directly overwrite ledger-managed stock field(s): ${mismatchFields.join(', ')}. Use Production, Sales, or Purchase transactions so the inventory ledger stays balanced.`
+          );
+        }
 
-    // Check if this is the latest batch, and if so, update the CostingProfile
-    if (body.waxRate !== undefined && body.waxRate !== null) {
-      try {
-        const latestBatch = await prisma.batch.findFirst({
-          orderBy: { createdAt: 'desc' }
+        const nextWaxRate = body.waxRate !== undefined ? Number(body.waxRate) : existingBatch.waxRate;
+        const updated = await tx.batch.update({
+          where: { id },
+          data: {
+            productId: body.productId || undefined,
+            purchaseDate: body.purchaseDate ? new Date(body.purchaseDate) : undefined,
+            waxRate: nextWaxRate,
+            sellingPrice: body.sellingPrice !== undefined ? Number(body.sellingPrice) : undefined,
+            productionCost: round2(Number(existingBatch.waxInitialQty) * nextWaxRate),
+            status: body.status || undefined,
+            isArchived: body.isArchived !== undefined ? Boolean(body.isArchived) : undefined,
+            version: { increment: 1 },
+          },
         });
-        if (latestBatch && latestBatch.id === id) {
-          const defaultProfile = await prisma.costingProfile.findFirst({
-            orderBy: { updatedAt: 'desc' }
+
+        await InventoryLedgerService.writeAuditLog(tx, {
+          userId: user.id,
+          action: 'UPDATE_BATCH_METADATA',
+          entity: 'Batch',
+          entityId: id,
+          oldData: {
+            waxRate: existingBatch.waxRate,
+            sellingPrice: existingBatch.sellingPrice,
+            status: existingBatch.status,
+            purchaseDate: existingBatch.purchaseDate,
+          },
+          newData: {
+            waxRate: updated.waxRate,
+            sellingPrice: updated.sellingPrice,
+            status: updated.status,
+            purchaseDate: updated.purchaseDate,
+          },
+        });
+
+        if (body.waxRate !== undefined && body.waxRate !== null) {
+          const latestBatch = await tx.batch.findFirst({
+            where: { isArchived: false },
+            orderBy: { createdAt: 'desc' },
           });
-          if (defaultProfile) {
-            await prisma.costingProfile.update({
-              where: { id: defaultProfile.id },
-              data: { waxCost: Number(body.waxRate) }
-            });
+          if (latestBatch && latestBatch.id === id) {
+            const defaultProfile = await tx.costingProfile.findFirst({ orderBy: { updatedAt: 'desc' } });
+            if (defaultProfile) {
+              await tx.costingProfile.update({
+                where: { id: defaultProfile.id },
+                data: { waxCost: nextWaxRate },
+              });
+            }
           }
         }
-      } catch (profileErr) {
-        console.error("Failed to sync waxRate to CostingProfile on edit", profileErr);
-      }
-    }
+
+        return updated;
+      },
+      { maxWait: 10000, timeout: 30000 }
+    );
 
     return jsonResponse(batch);
   } catch (err: any) {
+    if (err instanceof InventoryError) {
+      return errorResponse(err.message, err.statusCode);
+    }
     return errorResponse(err.message || 'Failed to update batch', 500);
   }
 }
@@ -81,25 +137,16 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
   try {
     const { id } = await params;
 
-    // 1. Unlink any sales order items referencing this batch
-    await prisma.salesOrderItem.updateMany({
-      where: { batchId: id },
-      data: { batchId: null },
-    });
+    await prisma.$transaction(
+      async (tx) => PurchaseWaxService.deleteBatchGuarded(tx, id, user.id),
+      { maxWait: 10000, timeout: 30000 }
+    );
 
-    // 2. Unlink any production runs referencing this batch
-    await prisma.production.updateMany({
-      where: { batchId: id },
-      data: { batchId: null },
-    });
-
-    // 3. Delete the batch
-    await prisma.batch.delete({
-      where: { id },
-    });
-
-    return jsonResponse({ success: true, message: 'Batch and linked records deleted successfully' });
+    return jsonResponse({ success: true, message: 'Unused batch deleted safely' });
   } catch (err: any) {
+    if (err instanceof InventoryError) {
+      return errorResponse(err.message, err.statusCode);
+    }
     return errorResponse(err.message || 'Failed to delete batch', 500);
   }
 }

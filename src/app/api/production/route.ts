@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse, errorResponse } from '@/lib/middleware-server';
+import { InventoryError, ProductionStockService } from '@/lib/services/inventory';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,6 +37,8 @@ export async function GET(req: NextRequest) {
         batchId: true,
         operatorId: true,
         shift: true,
+        verificationStatus: true,
+        physicalOutputStatus: true,
         waxUsed: true,
         totalCost: true,
         quantityProduced: true,
@@ -47,12 +50,24 @@ export async function GET(req: NextRequest) {
         batch: {
           select: {
             batchNumber: true,
-            product: { select: { name: true } }
-          }
+            product: { select: { name: true } },
+          },
+        },
+        batchAllocations: {
+          select: {
+            batchId: true,
+            allocationMode: true,
+            waxUsedKg: true,
+            qtyProducedKg: true,
+            isExactSplit: true,
+            candidateBatchIds: true,
+            evidenceNote: true,
+            batch: { select: { batchNumber: true } },
+          },
         },
         operator: {
-          select: { name: true }
-        }
+          select: { name: true },
+        },
       },
     }),
     prisma.production.count({ where }),
@@ -75,18 +90,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const lastProd = await prisma.production.findFirst({
-      orderBy: { productionNumber: 'desc' },
-      select: { productionNumber: true },
-    });
-    let nextProdNum = 1;
-    if (lastProd?.productionNumber) {
-      const match = lastProd.productionNumber.match(/(\d+)$/);
-      if (match) nextProdNum = parseInt(match[1], 10) + 1;
-    }
-    const productionNumber = `PROD-2026-${String(nextProdNum).padStart(4, '0')}`;
-
-    let {
+    const {
       date,
       batchId,
       shift = 'DAY',
@@ -94,217 +98,57 @@ export async function POST(req: NextRequest) {
       quantityProduced = 0,
       sellingPrice = 0,
       notes,
+      requestId,
     } = body;
 
-    const waxNum = Number(waxUsed) || 0;
-    const outputQty = Number(quantityProduced) || 0;
-
-    let primaryBatchId = '';
-    const batchUpdates: { batchId: string; deductedWax: number; addedProduced: number }[] = [];
-
-    // Always use FIFO logic. If user selected a specific batch, start from that batch first.
-    // If the selected batch doesn't have enough wax, spill over to the next oldest batches.
-
-    let remainingWaxToDeduct = waxNum;
-
-    if (batchId && batchId !== 'FIFO') {
-      // 1. User selected a SPECIFIC Batch -> Try to deduct from this batch first
-      const specificBatch = await prisma.batch.findUnique({
-        where: { id: batchId },
+    if (requestId) {
+      const existing = await prisma.production.findUnique({
+        where: { requestId: String(requestId) },
+        include: { batch: true, operator: true, batchAllocations: true },
       });
+      if (existing) {
+        return jsonResponse(existing, 200, 'Production run already logged (idempotent)');
+      }
+    }
 
-      if (specificBatch) {
-        primaryBatchId = specificBatch.id;
-        const availableInBatch = Math.max(0, specificBatch.waxStock);
-        const deduct = Math.min(remainingWaxToDeduct, availableInBatch);
-
-        if (deduct > 0) {
-          const producedShare = waxNum > 0 ? (deduct / waxNum) * outputQty : deduct;
-          batchUpdates.push({
-            batchId: specificBatch.id,
-            deductedWax: deduct,
-            addedProduced: producedShare,
-          });
-          remainingWaxToDeduct -= deduct;
+    const { deduplicated, production } = await prisma.$transaction(
+      async (tx) => {
+        const lastProd = await tx.production.findFirst({
+          orderBy: { productionNumber: 'desc' },
+          select: { productionNumber: true },
+        });
+        let nextProdNum = 1;
+        if (lastProd?.productionNumber) {
+          const match = lastProd.productionNumber.match(/(\d+)$/);
+          if (match) nextProdNum = parseInt(match[1], 10) + 1;
         }
-      }
-    }
+        const productionNumber = `PROD-2026-${String(nextProdNum).padStart(4, '0')}`;
 
-    // 2. If there's still wax to deduct (either FIFO mode or spillover from specific batch),
-    //    deduct from oldest available batches with waxStock > 0
-    if (remainingWaxToDeduct > 0) {
-      const availableBatches = await prisma.batch.findMany({
-        where: {
-          waxStock: { gt: 0 },
-          // Exclude the batch we already deducted from
-          ...(primaryBatchId ? { id: { not: primaryBatchId } } : {}),
-        },
-        orderBy: [
-          { batchNumber: 'asc' },
-          { createdAt: 'asc' },
-        ],
-      });
-
-      for (const batch of availableBatches) {
-        if (remainingWaxToDeduct <= 0) break;
-
-        const deduct = Math.min(remainingWaxToDeduct, batch.waxStock);
-        const producedShare = waxNum > 0 ? (deduct / waxNum) * outputQty : deduct;
-
-        batchUpdates.push({
-          batchId: batch.id,
-          deductedWax: deduct,
-          addedProduced: producedShare,
+        return ProductionStockService.createProductionRun(tx, {
+          productionNumber,
+          date: date ? new Date(date) : new Date(),
+          preferredBatchId: batchId ?? null,
+          operatorId: user.id,
+          shift,
+          waxUsed: Number(waxUsed) || 0,
+          quantityProduced: Number(quantityProduced) || 0,
+          sellingPrice: Number(sellingPrice) || 0,
+          notes: notes ?? null,
+          requestId: requestId ? String(requestId) : null,
         });
-
-        if (!primaryBatchId) {
-          primaryBatchId = batch.id;
-        }
-
-        remainingWaxToDeduct -= deduct;
-      }
-
-      // If wax required exceeds ALL available wax stock, prevent negative stock
-      if (remainingWaxToDeduct > 0) {
-        return errorResponse(`Insufficient wax stock. You are trying to use ${waxNum} KG but only have ${waxNum - remainingWaxToDeduct} KG available across active batches.`, 400);
-      }
-    }
-
-    // If still no batch exists, create a default batch
-    if (!primaryBatchId) {
-      const batchCount = await prisma.batch.count();
-      const newBatch = await prisma.batch.create({
-        data: {
-          batchNumber: `BATCH-${String(batchCount).padStart(3, '0')}`,
-          purchaseDate: new Date(),
-          waxInitialQty: waxNum,
-          waxStock: 0,
-          producedQty: outputQty,
-          remainingQty: outputQty,
-          status: 'IN_PRODUCTION',
-        },
-      });
-      primaryBatchId = newBatch.id;
-    }
-
-    // Apply batch updates: Deduct Wax Stock AND Increase Produced/Remaining Qty on the affected batches
-    for (const u of batchUpdates) {
-      await prisma.batch.update({
-        where: { id: u.batchId },
-        data: {
-          waxStock: { decrement: u.deductedWax },
-          producedQty: { increment: u.addedProduced },
-          remainingQty: { increment: u.addedProduced },
-        },
-      });
-    }
-
-    // Deduct from RawMaterial (Wax)
-    try {
-      const waxMaterial = await prisma.rawMaterial.findFirst({
-        where: {
-          OR: [
-            { category: 'WAX' },
-            { name: { contains: 'Wax', mode: 'insensitive' } },
-          ],
-        },
-      });
-
-      if (waxMaterial) {
-        await prisma.rawMaterial.update({
-          where: { id: waxMaterial.id },
-          data: {
-            currentStock: Math.max(0, waxMaterial.currentStock - waxNum),
-          },
-        });
-
-        await prisma.stockMovement.create({
-          data: {
-            rawMaterialId: waxMaterial.id,
-            type: 'PRODUCTION_OUT',
-            quantity: waxNum,
-            reference: productionNumber,
-            notes: `Wax consumed for production run ${productionNumber}`,
-          },
-        });
-      }
-    } catch (rawErr) {
-      console.error('Error updating raw material stock:', rawErr);
-    }
-
-    // Update finished goods inventory if primaryBatch has a productId
-    const primaryBatch = await prisma.batch.findUnique({
-      where: { id: primaryBatchId },
-      include: { product: true },
-    });
-
-    if (primaryBatch?.productId) {
-      try {
-        const inventory = await prisma.inventory.findUnique({
-          where: { productId: primaryBatch.productId },
-        });
-        if (inventory) {
-          await prisma.inventory.update({
-            where: { id: inventory.id },
-            data: {
-              currentStock: { increment: outputQty },
-              lastUpdated: new Date(),
-            },
-          });
-          await prisma.stockMovement.create({
-            data: {
-              inventoryId: inventory.id,
-              type: 'PRODUCTION_IN',
-              quantity: outputQty,
-              reference: productionNumber,
-              notes: `Finished candles added from production ${productionNumber}`,
-            },
-          });
-        }
-      } catch (invErr) {
-        console.error('Error updating product inventory:', invErr);
-      }
-    }
-
-    const waxCost = waxNum * (primaryBatch?.waxRate || 85);
-    const totalCost = waxCost;
-
-    const costPerKg = waxNum > 0 ? totalCost / waxNum : 0;
-    const totalRevenue = outputQty * Number(sellingPrice);
-    const profit = totalRevenue - totalCost;
-    const margin = totalRevenue > 0 ? (profit / totalRevenue) * 100 : 0;
-
-    const production = await prisma.production.create({
-      data: {
-        productionNumber,
-        date: new Date(date || Date.now()),
-        batchId: primaryBatchId,
-        operatorId: user.id,
-        shift: shift === 'NIGHT' ? 'NIGHT' : 'DAY',
-        waxUsed: waxNum,
-        fragranceUsed: 0,
-        colorUsed: 0,
-        containerUsed: 0,
-        wickUsed: 0,
-        labourCost: 0,
-        gasCost: 0,
-        electricityCost: 0,
-        otherCosts: 0,
-        totalCost,
-        quantityProduced: outputQty,
-        costPerKg,
-        sellingPrice: Number(sellingPrice),
-        profit,
-        margin,
-        notes: notes || (batchUpdates.length > 1
-          ? `Wax deducted & candles added across ${batchUpdates.length} FIFO batches`
-          : undefined),
       },
-      include: { batch: true, operator: true },
-    });
+      { maxWait: 10000, timeout: 30000 }
+    );
 
-    return jsonResponse(production, 201, 'Production run logged successfully');
+    return jsonResponse(
+      production,
+      deduplicated ? 200 : 201,
+      deduplicated ? 'Production run already logged' : 'Production run logged successfully'
+    );
   } catch (err: any) {
+    if (err instanceof InventoryError) {
+      return errorResponse(err.message, err.statusCode);
+    }
     return errorResponse(err.message || 'Failed to log production', 400);
   }
 }

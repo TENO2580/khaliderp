@@ -1,92 +1,55 @@
 import { NextRequest } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse } from '@/lib/middleware-server';
+import { InventorySummaryService } from '@/lib/services/inventory';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-  const { user, error } = await authenticateRequest(req);
+  const { error } = await authenticateRequest(req);
   if (error) return error;
 
   const url = new URL(req.url);
-  const page = parseInt(url.searchParams.get('page') || '1');
-  const limit = parseInt(url.searchParams.get('limit') || '10');
-  const search = url.searchParams.get('search') || '';
+  const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10));
+  const limit = Math.max(1, parseInt(url.searchParams.get('limit') || '10', 10));
+  const search = (url.searchParams.get('search') || '').trim().toLowerCase();
   const startDate = url.searchParams.get('startDate') || '';
   const endDate = url.searchParams.get('endDate') || '';
   const status = url.searchParams.get('status') || '';
 
-  const skip = (page - 1) * limit;
-  const where: any = {};
+  const unified = await InventorySummaryService.getSummary(prisma);
 
-  if (search) {
-    where.batchNumber = { contains: search, mode: 'insensitive' };
+  const startMs = startDate ? new Date(startDate).getTime() : null;
+  let endMs: number | null = null;
+  if (endDate) {
+    const end = new Date(endDate);
+    end.setHours(23, 59, 59, 999);
+    endMs = end.getTime();
   }
-  
-  if (status) {
-    where.status = status;
-  }
-  
-  if (startDate || endDate) {
-    where.purchaseDate = {};
-    if (startDate) where.purchaseDate.gte = new Date(startDate);
-    if (endDate) {
-      const end = new Date(endDate);
-      end.setHours(23, 59, 59, 999);
-      where.purchaseDate.lte = end;
+
+  const filtered = unified.batches.filter((b) => {
+    if (search) {
+      const numMatch = b.batchNumber.toLowerCase().includes(search);
+      const prodMatch = (b.productName || '').toLowerCase().includes(search);
+      if (!numMatch && !prodMatch) return false;
     }
-  }
-
-  const [data, total] = await Promise.all([
-    prisma.batch.findMany({
-      where,
-      orderBy: [
-        { createdAt: 'asc' },
-        { batchNumber: 'asc' },
-      ],
-      skip,
-      take: limit,
-      select: {
-        id: true,
-        batchNumber: true,
-        purchaseDate: true,
-        waxInitialQty: true,
-        waxRate: true,
-        waxStock: true,
-        productionCost: true,
-        sellingPrice: true,
-        producedQty: true,
-        soldQty: true,
-        remainingQty: true,
-        status: true,
-        product: { select: { name: true } },
-        salesOrderItems: {
-          select: {
-            order: { select: { orderNumber: true } }
-          }
-        }
-      },
-    }),
-    prisma.batch.count({ where }),
-  ]);
-
-  // Derive order numbers from actual SalesOrderItem relationships
-  const dataWithOrders = data.map((b: any) => {
-    const orderNumbers = b.salesOrderItems
-      .map((item: any) => item.order.orderNumber);
-    // Deduplicate order numbers
-    const uniqueOrders = [...new Set(orderNumbers)] as string[];
-    const expectedRemaining = Math.max(0, Number(((Number(b.producedQty) || 0) - (Number(b.soldQty) || 0)).toFixed(2)));
-    return {
-      ...b,
-      remainingQty: expectedRemaining,
-      salesOrderItems: undefined, // Remove raw relation data
-      fifoOrders: uniqueOrders.length > 0 ? uniqueOrders.join(', ') : '-'
-    };
+    if (status && b.status !== status) return false;
+    const pTime = new Date(b.purchaseDate).getTime();
+    if (startMs !== null && pTime < startMs) return false;
+    if (endMs !== null && pTime > endMs) return false;
+    return true;
   });
 
+  const total = filtered.length;
+  const skip = (page - 1) * limit;
+  const paged = filtered.slice(skip, skip + limit).map((b) => ({
+    ...b,
+    product: b.productName ? { name: b.productName } : null,
+  }));
+
   return jsonResponse({
-    data: dataWithOrders,
+    data: paged,
+    summary: unified.totals,
     pagination: {
       page,
       limit,

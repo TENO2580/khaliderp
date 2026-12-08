@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse, errorResponse } from '@/lib/middleware-server';
+import { InventorySummaryService, round2 } from '@/lib/services/inventory';
 
 export const dynamic = 'force-dynamic';
 
@@ -119,39 +120,66 @@ export async function GET(req: NextRequest) {
       }
 
       case 'inventory': {
-        const [products, rawMaterials] = await Promise.all([
-          prisma.inventory.findMany({ take: 100, select: { currentStock: true, unitCost: true, value: true, reorderLevel: true, product: { select: { name: true, unit: true } } } }),
-          prisma.rawMaterial.findMany({ take: 100, select: { name: true, currentStock: true, unit: true, unitCost: true, reorderLevel: true } }),
+        const [unified, rawMaterials] = await Promise.all([
+          InventorySummaryService.getSummary(prisma),
+          prisma.rawMaterial.findMany({
+            take: 100,
+            orderBy: { name: 'asc' },
+            select: { name: true, currentStock: true, unit: true, unitCost: true, reorderLevel: true },
+          }),
         ]);
-        const batchStats = await prisma.$queryRaw<any[]>`
-          SELECT COALESCE(SUM(("waxStock" * "waxRate")), 0) as rawValue,
-                 COALESCE(SUM(COALESCE("remainingQty" * (("waxInitialQty" - "waxStock") * "waxRate") / NULLIF("producedQty", 0), 0)), 0) as finishedValue
-          FROM "batches"
-        `;
-        const stats = batchStats[0] || { rawvalue: 0, finishedvalue: 0 };
-        const rawValue = Number(stats.rawvalue || 0);
-        const finishedValue = Number(stats.finishedvalue || 0);
 
         return jsonResponse({
-          summary: { finishedGoodsValue: finishedValue, rawMaterialValue: rawValue, totalValue: finishedValue + rawValue },
+          summary: {
+            finishedGoodsValue: unified.totals.finishedGoodsValue,
+            rawMaterialValue: unified.totals.rawMaterialValue,
+            totalValue: unified.totals.totalInventoryValue,
+            signedNetCandleRemainingKg: unified.totals.signedNetCandleRemainingKg,
+            positiveBatchRemainingKg: unified.totals.positiveBatchRemainingKg,
+            negativeBatchDiscrepancyKg: unified.totals.negativeBatchDiscrepancyKg,
+            totalExcessOversellKg: unified.totals.totalExcessOversellKg,
+            batchWaxStockKg: unified.totals.batchWaxStockKg,
+            rawMaterialWaxStockKg: unified.totals.rawMaterialWaxStockKg,
+            negativeBatchCount: unified.totals.negativeBatchCount,
+          },
           rows: [
-            ...products.map((p) => ({
-              type: 'Finished Good',
-              name: p.product?.name || 'Unknown',
-              stock: p.currentStock,
-              unit: p.product?.unit || 'KG',
-              unitCost: p.unitCost,
-              totalValue: p.value,
-              reorderLevel: p.reorderLevel,
-              lowStock: p.currentStock <= p.reorderLevel,
-            })),
+            ...unified.batches.map((b) => {
+              const usedWaxCost = (b.waxInitialQty - b.waxStock) * b.waxRate;
+              const unitCost = b.producedQty > 0 ? round2(usedWaxCost / b.producedQty) : b.waxRate;
+              return {
+                type: 'Finished Good',
+                name: b.productName ? `${b.batchNumber} (${b.productName})` : b.batchNumber,
+                batchNumber: b.batchNumber,
+                producedQty: b.producedQty,
+                soldQty: b.totalAttributedSalesKg,
+                excessOversellKg: b.excessOversellKg,
+                stock: b.remainingQty, // signed balance (never hidden by MAX(0, ...))
+                unit: 'KG',
+                unitCost,
+                totalValue: round2(b.positiveRemainingKg * unitCost),
+                reorderLevel: 0,
+                lowStock: b.remainingQty <= 0,
+              };
+            }),
+            ...unified.batches
+              .filter((b) => Math.abs(b.waxStock) > 0.0001)
+              .map((b) => ({
+                type: 'Raw Material',
+                name: `${b.batchNumber} — Batch Wax Stock`,
+                stock: b.waxStock,
+                unit: 'KG',
+                unitCost: b.waxRate,
+                totalValue: round2(b.waxStock * b.waxRate),
+                reorderLevel: 0,
+                lowStock: b.waxStock <= 50,
+              })),
             ...rawMaterials.map((r) => ({
               type: 'Raw Material',
-              name: r.name,
+              name: `${r.name} (Raw Material Ledger)`,
               stock: r.currentStock,
               unit: r.unit,
               unitCost: r.unitCost,
-              totalValue: r.currentStock * r.unitCost,
+              totalValue: round2(r.currentStock * r.unitCost),
               reorderLevel: r.reorderLevel,
               lowStock: r.currentStock <= r.reorderLevel,
             })),
@@ -160,16 +188,40 @@ export async function GET(req: NextRequest) {
       }
 
       case 'production': {
-        const productions = await prisma.production.findMany({
-          orderBy: { date: 'desc' },
-          select: { id: true, productionNumber: true, date: true, shift: true, waxUsed: true, quantityProduced: true, totalCost: true, costPerKg: true, margin: true, batch: { select: { batchNumber: true } }, operator: { select: { name: true } } },
-          take: 100,
-        });
+        const [unified, productions] = await Promise.all([
+          InventorySummaryService.getSummary(prisma),
+          prisma.production.findMany({
+            orderBy: { date: 'desc' },
+            select: {
+              id: true,
+              productionNumber: true,
+              date: true,
+              shift: true,
+              waxUsed: true,
+              quantityProduced: true,
+              totalCost: true,
+              costPerKg: true,
+              margin: true,
+              physicalOutputStatus: true,
+              batch: { select: { batchNumber: true } },
+              operator: { select: { name: true } },
+            },
+            take: 100,
+          }),
+        ]);
         const totalQty = productions.reduce((s, p) => s + Number(p.quantityProduced || 0), 0);
         const totalCost = productions.reduce((s, p) => s + Number(p.totalCost || 0), 0);
         const avgCostPerKg = totalQty > 0 ? totalCost / totalQty : 0;
         return jsonResponse({
-          summary: { totalProductions: productions.length, totalQty, totalCost, avgCostPerKg },
+          summary: {
+            totalProductions: productions.length,
+            totalQty,
+            totalCost,
+            avgCostPerKg,
+            batchProducedTotalKg: unified.totals.totalProducedKg,
+            unverifiedProductionTotalKg: unified.totals.unverifiedProductionTotalKg,
+            productionVsBatchGapKg: unified.totals.productionVsBatchGapKg,
+          },
           rows: productions.map((p) => ({
             id: p.id,
             productionNumber: p.productionNumber,
@@ -181,6 +233,7 @@ export async function GET(req: NextRequest) {
             totalCost: Number(p.totalCost || 0),
             costPerKg: p.costPerKg,
             margin: p.margin,
+            physicalOutputStatus: p.physicalOutputStatus,
             operator: p.operator?.name || 'N/A',
           })),
         });
