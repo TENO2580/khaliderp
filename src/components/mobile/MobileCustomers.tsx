@@ -25,16 +25,20 @@ export default function MobileCustomers() {
   const { viewMode, toggleViewMode } = useViewMode();
   const [search, setSearch] = useState('');
   
-  useEffect(() => {
-    if (urlSearch !== null) {
-      setSearch(urlSearch);
-    }
-  }, [urlSearch]);
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ACTIVE_AND_LEAD');
+
+  useEffect(() => {
+    if (urlSearch !== null) {
+      setSearch(urlSearch);
+      if (urlSearch.trim() !== '') {
+        setStatusFilter('');
+      }
+    }
+  }, [urlSearch]);
   // Modal states
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
@@ -46,7 +50,7 @@ export default function MobileCustomers() {
   const [importHeaders, setImportHeaders] = useState<string[]>([]);
   const [columnMapping, setColumnMapping] = useState<Record<string, string>>({});
   const [duplicateStrategy, setDuplicateStrategy] = useState('SKIP');
-  const [duplicateCriteria, setDuplicateCriteria] = useState('PHONE');
+  const [duplicateCriteria, setDuplicateCriteria] = useState('NAME_OR_PHONE');
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   const [formData, setFormData] = useState({
@@ -468,9 +472,11 @@ export default function MobileCustomers() {
         statusFilter={statusFilter}
         onStatusChange={setStatusFilter}
         statusOptions={[
+          { label: 'Active & Leads', value: 'ACTIVE_AND_LEAD' },
           { label: 'Active', value: 'ACTIVE' },
+          { label: 'Lead', value: 'LEAD' },
           { label: 'Inactive', value: 'INACTIVE' },
-          { label: 'Lead', value: 'LEAD' }
+          { label: 'Lost', value: 'LOST' },
         ]}
       />
 
@@ -764,6 +770,7 @@ export default function MobileCustomers() {
                   onChange={(e) => setDuplicateCriteria(e.target.value)}
                   className="w-full rounded-xl border border-gray-200 bg-white p-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-gray-800 dark:bg-gray-950 dark:text-white"
                 >
+                  <option value="NAME_OR_PHONE">Name or Phone (Recommended)</option>
                   <option value="PHONE">Phone Number</option>
                   <option value="NAME">Customer Name</option>
                   <option value="BOTH">Name & Phone</option>

@@ -1,6 +1,11 @@
 import { NextRequest } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse, errorResponse } from '@/lib/middleware-server';
+import {
+  findMatchingCustomer,
+  getNextCustomerCodeNumber,
+  normalizeWhitespace,
+} from '@/lib/customer-dedup';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,7 +34,9 @@ export async function GET(req: NextRequest) {
     ];
   }
 
-  if (status) {
+  if (status === 'ACTIVE_AND_LEAD') {
+    where.status = { notIn: ['INACTIVE', 'LOST'] };
+  } else if (status) {
     where.status = status;
   }
   
@@ -98,30 +105,35 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
-    // Fetch all customer IDs to find the true maximum numeric value
-    const allCustomers = await prisma.customer.findMany({
-      select: { customerId: true }
-    });
-
-    let maxId = 0;
-    for (const cust of allCustomers) {
-      if (cust.customerId) {
-        // Only match standard CUST-XXXX format
-        const match = cust.customerId.match(/^CUST-(\d+)$/);
-        if (match) {
-          const num = parseInt(match[1], 10);
-          if (num > maxId) maxId = num;
-        }
-      }
+    if (typeof body.name === 'string') {
+      body.name = normalizeWhitespace(body.name);
+    }
+    if (!body.name) {
+      return errorResponse('Customer name is required', 400);
     }
 
-    const nextIdNum = maxId > 0 ? maxId + 1 : (await prisma.customer.count()) + 1;
-    const customerId = `CUST-${String(nextIdNum).padStart(4, '0')}`;
-      ['sellingPrice', 'creditLimit', 'outstanding', 'latitude', 'longitude'].forEach(field => { 
-        if (body[field] !== undefined && body[field] !== null && body[field] !== '') body[field] = parseFloat(body[field]); 
-        else if (body[field] === '') body[field] = null; 
-      });
+    const allCustomers = await prisma.customer.findMany({
+      select: { id: true, customerId: true, name: true, phone: true, district: true }
+    });
 
+    const duplicate = findMatchingCustomer(
+      allCustomers,
+      { name: body.name, phone: body.phone, district: body.district },
+      'NAME_OR_PHONE'
+    );
+    if (duplicate) {
+      return errorResponse(
+        `Customer already exists: ${duplicate.name} (${duplicate.customerId})`,
+        409
+      );
+    }
+
+    const nextIdNum = getNextCustomerCodeNumber(allCustomers, allCustomers.length);
+    const customerId = `CUST-${String(nextIdNum).padStart(4, '0')}`;
+    ['sellingPrice', 'creditLimit', 'outstanding', 'latitude', 'longitude'].forEach(field => {
+      if (body[field] !== undefined && body[field] !== null && body[field] !== '') body[field] = parseFloat(body[field]);
+      else if (body[field] === '') body[field] = null;
+    });
 
     if (body.lastPurchaseDate) {
       body.lastPurchaseDate = new Date(body.lastPurchaseDate).toISOString();

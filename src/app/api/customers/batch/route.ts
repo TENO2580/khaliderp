@@ -1,6 +1,12 @@
 import { NextRequest } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse, errorResponse } from '@/lib/middleware-server';
+import {
+  DuplicateCriteria,
+  findMatchingCustomer,
+  getNextCustomerCodeNumber,
+  normalizeWhitespace,
+} from '@/lib/customer-dedup';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,21 +15,45 @@ export async function POST(req: NextRequest) {
   if (error) return error;
 
   try {
-    const { customers, duplicateStrategy = 'SKIP', duplicateCriteria = 'PHONE' } = await req.json();
+    const { customers, duplicateStrategy = 'SKIP', duplicateCriteria = 'NAME_OR_PHONE' } = await req.json();
     
     if (!Array.isArray(customers) || customers.length === 0) {
       return errorResponse('No customers provided', 400);
     }
 
-    // Get current count to generate customerIds
-    const currentCount = await prisma.customer.count();
+    const existingCustomers = await prisma.customer.findMany({
+      select: {
+        id: true,
+        customerId: true,
+        name: true,
+        ownerName: true,
+        phone: true,
+        whatsapp: true,
+        email: true,
+        gstNumber: true,
+        address: true,
+        district: true,
+        state: true,
+        pincode: true,
+        route: true,
+        type: true,
+        creditLimit: true,
+        status: true,
+        notes: true,
+        sellingPrice: true,
+        lastPurchaseDate: true,
+        nextFollowupDate: true,
+      },
+    });
 
     const createdCustomers: any[] = [];
-    let countOffset = currentCount + 1;
+    const trackedCustomers = [...existingCustomers];
+    let countOffset = getNextCustomerCodeNumber(existingCustomers, existingCustomers.length);
 
     // Process all inside a transaction for efficiency
     const result = await prisma.$transaction(async (tx) => {
       for (const c of customers) {
+        const cleanName = normalizeWhitespace(c.name) || 'Unknown';
         let lastPurchaseDate = null;
         if (c.lastPurchaseDate) {
           const d = new Date(c.lastPurchaseDate);
@@ -36,21 +66,11 @@ export async function POST(req: NextRequest) {
           if (!isNaN(d.getTime())) nextFollowupDate = d.toISOString();
         }
 
-        // Duplicate Check
-        let existingCustomer = null;
-        let searchConditions: any[] = [];
-        if (duplicateCriteria === 'PHONE' || duplicateCriteria === 'BOTH') {
-          if (c.phone) searchConditions.push({ phone: c.phone });
-        }
-        if (duplicateCriteria === 'NAME' || duplicateCriteria === 'BOTH') {
-          if (c.name) searchConditions.push({ name: c.name });
-        }
-
-        if (searchConditions.length > 0) {
-          existingCustomer = await tx.customer.findFirst({
-            where: duplicateCriteria === 'BOTH' ? { AND: searchConditions } : { OR: searchConditions }
-          });
-        }
+        const existingCustomer = findMatchingCustomer(
+          trackedCustomers,
+          { name: cleanName, phone: c.phone, district: c.district },
+          duplicateCriteria as DuplicateCriteria
+        );
 
         if (existingCustomer) {
           if (duplicateStrategy === 'SKIP') {
@@ -60,7 +80,7 @@ export async function POST(req: NextRequest) {
             const updatedCustomer = await tx.customer.update({
               where: { id: existingCustomer.id },
               data: {
-                name: c.name || existingCustomer.name,
+                name: cleanName || existingCustomer.name,
                 ownerName: c.ownerName || existingCustomer.ownerName,
                 phone: c.phone || existingCustomer.phone,
                 whatsapp: c.whatsapp || existingCustomer.whatsapp,
@@ -91,7 +111,7 @@ export async function POST(req: NextRequest) {
         const newCustomer = await tx.customer.create({
           data: {
             customerId,
-            name: c.name || 'Unknown',
+            name: cleanName,
             ownerName: c.ownerName || '',
             phone: c.phone || '',
             whatsapp: c.whatsapp || '',
@@ -111,7 +131,8 @@ export async function POST(req: NextRequest) {
             nextFollowupDate,
           }
         });
-        
+
+        trackedCustomers.push(newCustomer);
         createdCustomers.push(newCustomer);
         countOffset++;
       }
