@@ -234,7 +234,7 @@ export default function MobileReports() {
             <div className="grid grid-cols-3 gap-2 border-t border-gray-100 dark:border-gray-800 pt-3 mt-2">
               <div>
                 <p className="text-[10px] text-gray-500 uppercase">Stock</p>
-                <p className="font-bold text-sm text-gray-900 dark:text-white">{r.stock} {r.unit}</p>
+                <p className="font-bold text-sm text-gray-900 dark:text-white">{Math.max(0, Number(r.stock) || 0)} {r.unit}</p>
               </div>
               <div>
                 <p className="text-[10px] text-gray-500 uppercase">Unit Cost</p>

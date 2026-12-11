@@ -189,17 +189,7 @@ export default function MobileBatches() {
       header: 'SOLD',
       cell: (b) => {
         const attributed = Number(b.totalAttributedSalesKg ?? b.soldQty) || 0;
-        const excess = Number(b.excessOversellKg) || 0;
-        return (
-          <div className="flex flex-col">
-            <span className="text-xs text-emerald-600 font-medium">{attributed.toFixed(2)} KG</span>
-            {excess > 0.005 && (
-              <span className="text-[10px] text-rose-600 dark:text-rose-400 font-medium">
-                +{excess.toFixed(2)} oversell
-              </span>
-            )}
-          </div>
-        );
+        return <span className="text-xs text-emerald-600 font-medium">{attributed.toFixed(2)} KG</span>;
       },
     },
     {
@@ -209,10 +199,10 @@ export default function MobileBatches() {
           b.remainingQty !== undefined && b.remainingQty !== null
             ? Number(b.remainingQty)
             : (Number(b.producedQty) || 0) - (Number(b.soldQty) || 0);
-        const isNegative = remaining < -0.005;
+        const displayRemaining = Math.max(0, remaining);
         return (
-          <span className={`text-xs font-semibold ${isNegative ? 'text-rose-600 dark:text-rose-400' : 'text-orange-600'}`}>
-            {remaining.toFixed(2)} KG
+          <span className="text-xs text-orange-600 font-medium">
+            {displayRemaining.toFixed(2)} KG
           </span>
         );
       },
@@ -224,8 +214,8 @@ export default function MobileBatches() {
           ? Number(b.waxStock)
           : ((Number(b.waxInitialQty) || 0) - (Number(b.producedQty) || 0));
         return (
-          <span className={`text-xs font-medium ${stock < -0.005 ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-blue-600'}`}>
-            {stock.toFixed(2)} KG
+          <span className="text-xs text-blue-600 font-medium">
+            {Math.max(0, stock).toFixed(2)} KG
           </span>
         );
       },
@@ -240,7 +230,7 @@ export default function MobileBatches() {
           <div className="flex items-center gap-2">
             <div className="w-16 h-2 bg-gray-200 rounded-full overflow-hidden dark:bg-gray-700">
               <div 
-                className={`h-full ${Number(pct) > 100 ? 'bg-rose-500' : 'bg-emerald-500'}`}
+                className="h-full bg-emerald-500"
                 style={{ width: `${barWidth}%` }} 
               />
             </div>
@@ -366,13 +356,17 @@ export default function MobileBatches() {
         const initQty = Number(b.waxInitialQty) || 0;
         const prodQty = Number(b.producedQty) || 0;
         const soldQty = Number(b.totalAttributedSalesKg ?? b.soldQty) || 0;
-        const remainingQty =
+        const rawRemaining =
           b.remainingQty !== undefined && b.remainingQty !== null
             ? Number(b.remainingQty)
             : (prodQty - soldQty);
-        const waxStock = b.waxStock !== undefined && b.waxStock !== null && !isNaN(Number(b.waxStock))
-          ? Number(b.waxStock)
-          : (initQty - prodQty);
+        const remainingQty = Math.max(0, rawRemaining);
+        const waxStock = Math.max(
+          0,
+          b.waxStock !== undefined && b.waxStock !== null && !isNaN(Number(b.waxStock))
+            ? Number(b.waxStock)
+            : (initQty - prodQty)
+        );
         const completionPct = prodQty > 0 ? `${((soldQty / prodQty) * 100).toFixed(0)}%` : '0%';
         const prodCost = b.productionCost !== undefined && b.productionCost !== null
           ? Number(b.productionCost)
@@ -531,14 +525,14 @@ export default function MobileBatches() {
                   </div>
                   <div className="text-right">
                     <div className="text-xs text-gray-500">Remaining</div>
-                    <div className={`font-semibold ${remaining < -0.005 ? 'text-rose-600 dark:text-rose-400' : 'text-orange-600'}`}>
-                      {remaining.toFixed(2)} KG
+                    <div className="font-semibold text-orange-600">
+                      {Math.max(0, remaining).toFixed(2)} KG
                     </div>
                   </div>
                 </div>
                 <div className="mt-3 flex items-center gap-2">
                   <div className="flex-1 h-2 bg-gray-200 rounded-full overflow-hidden dark:bg-gray-700">
-                    <div className={`h-full ${Number(pct) > 100 ? 'bg-rose-500' : 'bg-emerald-500'}`} style={{ width: `${barWidth}%` }} />
+                    <div className="h-full bg-emerald-500" style={{ width: `${barWidth}%` }} />
                   </div>
                   <span className="text-xs text-gray-500 font-medium">{pct}% Sold</span>
                 </div>

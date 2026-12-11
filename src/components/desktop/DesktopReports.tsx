@@ -251,7 +251,7 @@ export default function DesktopReports() {
             <tr key={i}>
               <td className="px-4 py-3"><span className={`rounded-full px-2 py-0.5 text-xs font-bold ${r.type === 'Finished Good' ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400' : 'bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400'}`}>{r.type}</span></td>
               <td className="px-4 py-3 font-semibold text-gray-900 dark:text-white">{r.name}</td>
-              <td className="px-4 py-3 font-bold">{r.stock} {r.unit}</td>
+              <td className="px-4 py-3 font-bold">{Math.max(0, Number(r.stock) || 0)} {r.unit}</td>
               <td className="px-4 py-3">{formatCurrency(r.unitCost)}</td>
               <td className="px-4 py-3 font-bold text-emerald-600">{formatCurrency(r.totalValue)}</td>
               <td className="px-4 py-3">{r.lowStock ? <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs font-bold text-rose-700 dark:bg-rose-950/40 dark:text-rose-400">Low Stock</span> : <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400">OK</span>}</td>
