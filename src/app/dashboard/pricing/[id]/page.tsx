@@ -4,7 +4,7 @@ import { useState, useEffect, use } from 'react';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, Save, Package, TrendingUp, AlertCircle } from 'lucide-react';
 import { toast } from 'sonner';
-import { calculateProductPricing } from '@/lib/pricing-engine';
+import { calculateProductPricing, computeGlobalCostPerKg } from '@/lib/pricing-engine';
 import api from '@/lib/api';
 
 export default function ProductPricingDetail({ params }: { params: Promise<{ id: string }> }) {
@@ -44,9 +44,12 @@ export default function ProductPricingDetail({ params }: { params: Promise<{ id:
     const updatedProduct = { ...product, [field]: newVal };
     
     // Recalculate margins on the fly if global profile exists
-    if (globalProfile && typeof newVal === 'number' || newVal === '') {
+    if (globalProfile && (typeof newVal === 'number' || newVal === '')) {
+      const normalizedFieldVal = newVal === ''
+        ? (field === 'extraPackagingCost' ? 0 : null)
+        : Number(newVal);
       const calcs = calculateProductPricing(
-        { ...updatedProduct, [field]: newVal === '' ? null : Number(newVal) }, 
+        { ...updatedProduct, [field]: normalizedFieldVal },
         globalProfile
       );
       updatedProduct.totalProdCost = calcs.totalProdCost;
@@ -55,6 +58,18 @@ export default function ProductPricingDetail({ params }: { params: Promise<{ id:
       updatedProduct.sellingCostPerKg = calcs.sellingCostPerKg;
     }
     
+    setProduct(updatedProduct);
+  };
+
+  const clearManualOverride = () => {
+    const updatedProduct = { ...product, prodCostPerUnit: null };
+    if (globalProfile) {
+      const calcs = calculateProductPricing(updatedProduct, globalProfile);
+      updatedProduct.totalProdCost = calcs.totalProdCost;
+      updatedProduct.marginAmt = calcs.marginAmt;
+      updatedProduct.marginPct = calcs.marginPct;
+      updatedProduct.sellingCostPerKg = calcs.sellingCostPerKg;
+    }
     setProduct(updatedProduct);
   };
 
@@ -150,11 +165,39 @@ export default function ProductPricingDetail({ params }: { params: Promise<{ id:
                 <input type="number" step="any" value={product.qty ?? ''} onChange={(e) => handleChange('qty', e.target.value)} className="w-full rounded-xl border border-gray-200 p-2.5 dark:border-gray-800 dark:bg-gray-950" />
               </div>
               <div>
-                <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300 flex items-center gap-1">
-                  Production Cost / Unit
-                  <span className="text-xs text-gray-400 font-normal">(Optional Override)</span>
+                <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">
+                  Extra Packaging / Box Cost per Unit (₹)
                 </label>
-                <input type="number" step="any" value={product.prodCostPerUnit ?? ''} onChange={(e) => handleChange('prodCostPerUnit', e.target.value)} placeholder="Uses global cost if empty" className="w-full rounded-xl border border-gray-200 p-2.5 dark:border-gray-800 dark:bg-gray-950" />
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={product.extraPackagingCost ?? ''}
+                  onChange={(e) => handleChange('extraPackagingCost', e.target.value)}
+                  placeholder="0"
+                  className="w-full rounded-xl border border-gray-200 p-2.5 dark:border-gray-800 dark:bg-gray-950"
+                />
+                <p className="mt-1 text-xs text-gray-400">
+                  Fixed cup, wick, or box cost per unit added on top of Weight × Global Cost/KG.
+                </p>
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center gap-1">
+                    Production Cost / Unit
+                    <span className="text-xs text-gray-400 font-normal">(Optional Override)</span>
+                  </label>
+                  {product.prodCostPerUnit !== null && product.prodCostPerUnit !== undefined && product.prodCostPerUnit !== '' && Number(product.prodCostPerUnit) > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearManualOverride}
+                      className="text-xs font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400"
+                    >
+                      Clear Override (Use Auto)
+                    </button>
+                  )}
+                </div>
+                <input type="number" step="any" min="0" value={product.prodCostPerUnit ?? ''} onChange={(e) => handleChange('prodCostPerUnit', e.target.value)} placeholder="Uses global cost if empty" className="w-full rounded-xl border border-gray-200 p-2.5 dark:border-gray-800 dark:bg-gray-950" />
               </div>
               <div>
                 <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">Selling Price (₹)</label>
@@ -186,6 +229,36 @@ export default function ProductPricingDetail({ params }: { params: Promise<{ id:
                 <span className="font-bold text-gray-900 dark:text-white">{(Number(product.weightKg) * Number(product.qty)).toFixed(3)} KG</span>
               </div>
               
+              {globalProfile && (() => {
+                const breakdown = calculateProductPricing(product, globalProfile);
+                const globalPerKg = computeGlobalCostPerKg(globalProfile);
+                return (
+                  <div className="space-y-2">
+                    <div className="flex justify-between items-center bg-white/40 dark:bg-black/10 p-2.5 rounded-xl text-xs">
+                      <span className="text-gray-600 dark:text-gray-400">
+                        Base Weight Cost ({Number(((Number(product.weightKg) || 0) * (Number(product.qty) || 1)).toFixed(4))} KG × ₹{globalPerKg.toFixed(2)})
+                      </span>
+                      <span className="font-semibold text-gray-800 dark:text-gray-200">
+                        ₹{breakdown.baseGlobalCost.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center bg-white/40 dark:bg-black/10 p-2.5 rounded-xl text-xs">
+                      <span className="text-gray-600 dark:text-gray-400">
+                        Extra Packaging / Box Cost
+                      </span>
+                      <span className="font-semibold text-gray-800 dark:text-gray-200">
+                        ₹{breakdown.extraPackagingTotal.toFixed(2)}
+                      </span>
+                    </div>
+                    {!breakdown.isAutoGlobal && (
+                      <div className="flex justify-between items-center bg-amber-500/10 border border-amber-500/20 p-2.5 rounded-xl text-xs text-amber-700 dark:text-amber-300">
+                        <span>Manual Override Active (Auto: ₹{(breakdown.baseGlobalCost + breakdown.extraPackagingTotal).toFixed(2)})</span>
+                        <span className="font-semibold">₹{product.totalProdCost.toFixed(2)}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               <div className="flex justify-between items-center bg-white/50 dark:bg-black/20 p-3 rounded-xl">
                 <span className="text-sm font-medium text-gray-600 dark:text-gray-400">Total Production Cost</span>
                 <span className="font-bold text-gray-900 dark:text-white">₹{product.totalProdCost.toFixed(2)}</span>

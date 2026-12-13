@@ -18,16 +18,18 @@ const DEFAULT_PRICING = {
 };
 
 export async function GET(req: NextRequest) {
-  const { user, error } = await authenticateRequest(req);
+  const { error } = await authenticateRequest(req);
   if (error) return error;
 
   try {
-    let profile = await prisma.costingProfile.findFirst();
+    let profile = await prisma.costingProfile.findFirst({
+      orderBy: { updatedAt: 'desc' },
+    });
 
     // Seed if none exists
     if (!profile) {
       profile = await prisma.costingProfile.create({
-        data: DEFAULT_PRICING
+        data: DEFAULT_PRICING,
       });
     }
 
@@ -43,50 +45,110 @@ export async function PUT(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const { id, waxCost, otherMaterials, labourCost, electricityCost, energyCost, transportCost, packagingOverhead, sellingPrice } = body;
+    const {
+      id,
+      waxCost,
+      otherMaterials,
+      labourCost,
+      electricityCost,
+      energyCost,
+      transportCost,
+      packagingOverhead,
+      sellingPrice,
+    } = body;
 
     if (!id) {
       return errorResponse('Profile ID is required', 400);
     }
 
-    const updatedProfile = await prisma.$transaction(async (tx) => {
-      const profile = await tx.costingProfile.update({
-        where: { id },
-        data: {
-          waxCost: Number(waxCost),
-          otherMaterials: Number(otherMaterials),
-          labourCost: Number(labourCost),
-          electricityCost: Number(electricityCost),
-          energyCost: Number(energyCost),
-          transportCost: Number(transportCost),
-          packagingOverhead: Number(packagingOverhead),
-          sellingPrice: Number(sellingPrice),
+    const numericFields = [
+      waxCost,
+      otherMaterials,
+      labourCost,
+      electricityCost,
+      energyCost,
+      transportCost,
+      packagingOverhead,
+      sellingPrice,
+    ];
+    if (numericFields.some((v) => !Number.isFinite(Number(v)) || Number(v) < 0)) {
+      return errorResponse('Cost values must be non-negative numbers', 400);
+    }
+
+    const result = await prisma.$transaction(
+      async (tx) => {
+        const existingProfile = await tx.costingProfile.findUnique({ where: { id } });
+        if (!existingProfile) {
+          throw new Error('Pricing profile not found');
         }
-      });
 
-      // Recalculate all products that depend on this profile
-      const products = await tx.product.findMany({
-        where: { profileId: id }
-      });
-
-      for (const prod of products) {
-        const calcs = calculateProductPricing(prod as any, profile);
-
-        await tx.product.update({
-          where: { id: prod.id },
+        const profile = await tx.costingProfile.update({
+          where: { id },
           data: {
-            totalProdCost: calcs.totalProdCost,
-            marginAmt: calcs.marginAmt,
-            marginPct: calcs.marginPct,
-            sellingCostPerKg: calcs.sellingCostPerKg
-          }
+            waxCost: Number(waxCost),
+            otherMaterials: Number(otherMaterials),
+            labourCost: Number(labourCost),
+            electricityCost: Number(electricityCost),
+            energyCost: Number(energyCost),
+            transportCost: Number(transportCost),
+            packagingOverhead: Number(packagingOverhead),
+            sellingPrice: Number(sellingPrice),
+          },
         });
-      }
 
-      return profile;
-    });
+        // Recalculate all products tied to this profile or unlinked (profileId = null)
+        const products = await tx.product.findMany({
+          where: {
+            OR: [{ profileId: id }, { profileId: null }],
+          },
+        });
 
-    return jsonResponse(updatedProfile, 200, 'Pricing data updated and products recalculated');
+        let autoSyncedCount = 0;
+        let manualOverrideCount = 0;
+
+        for (const prod of products) {
+          const calcs = calculateProductPricing(prod as any, profile);
+          if (calcs.isAutoGlobal) autoSyncedCount++;
+          else manualOverrideCount++;
+
+          await tx.product.update({
+            where: { id: prod.id },
+            data: {
+              profileId: id,
+              totalProdCost: calcs.totalProdCost,
+              marginAmt: calcs.marginAmt,
+              marginPct: calcs.marginPct,
+              sellingCostPerKg: calcs.sellingCostPerKg,
+            },
+          });
+        }
+
+        await tx.auditLog.create({
+          data: {
+            userId: user?.id ?? null,
+            action: 'UPDATE_GLOBAL_PRICING',
+            entity: 'CostingProfile',
+            entityId: id,
+            oldData: existingProfile as any,
+            newData: {
+              ...profile,
+              recalculatedProducts: products.length,
+              autoSyncedCount,
+              manualOverrideCount,
+            } as any,
+          },
+        });
+
+        return { profile, recalculatedProducts: products.length, autoSyncedCount };
+      },
+      { maxWait: 10000, timeout: 30000 }
+    );
+
+    return jsonResponse(
+      { ...result.profile, recalculatedProducts: result.recalculatedProducts, autoSyncedCount: result.autoSyncedCount },
+      200,
+      `Pricing updated and ${result.recalculatedProducts} product(s) recalculated`
+    );
   } catch (err: any) {
     return errorResponse(err.message || 'Failed to update pricing data', 500);
   }

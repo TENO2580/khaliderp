@@ -1,13 +1,15 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Scale, Package, Battery, Save, Search, Plus, FileSpreadsheet, Edit, Trash2 } from 'lucide-react';
+import { Scale, Package, Battery, Save, Search, Plus, Edit, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import Link from 'next/link';
 import api from '@/lib/api';
+import { calculateProductPricing, computeGlobalCostPerKg } from '@/lib/pricing-engine';
 
 export default function DesktopPricing() {
   const [profile, setProfile] = useState<any>(null);
+  const [savedProfile, setSavedProfile] = useState<any>(null);
   const [products, setProducts] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -23,6 +25,7 @@ export default function DesktopPricing() {
     sellingPrice: 0,
     mrp: 0,
     regionalPrice: 0,
+    extraPackagingCost: 0,
     prodCostPerUnit: '' // Optional override
   });
 
@@ -39,6 +42,7 @@ export default function DesktopPricing() {
       ]);
       
       setProfile(profileRes.data.data);
+      setSavedProfile(profileRes.data.data);
       setProducts(productsRes.data.data.products);
     } catch (error) {
       toast.error('Failed to fetch pricing data');
@@ -54,11 +58,11 @@ export default function DesktopPricing() {
   const handleSaveProfile = async () => {
     setIsSaving(true);
     try {
-      await api.put('/pricing', profile);
-      toast.success('Global pricing updated & products recalculated!');
+      const res = await api.put('/pricing', profile);
+      toast.success(res.data?.message || 'Global pricing updated & products recalculated!');
       fetchData(); // Refresh everything
-    } catch (error) {
-      toast.error('Failed to save profile');
+    } catch (error: any) {
+      toast.error(error?.response?.data?.message || 'Failed to save profile');
     } finally {
       setIsSaving(false);
     }
@@ -95,18 +99,28 @@ export default function DesktopPricing() {
     );
   }
 
-  const totalCostPerKg = 
-    Number(profile.waxCost || 0) + 
-    Number(profile.otherMaterials || 0) + 
-    Number(profile.labourCost || 0) + 
-    Number(profile.electricityCost || 0) + 
-    Number(profile.energyCost || 0) + 
-    Number(profile.transportCost || 0);
+  const totalCostPerKg = computeGlobalCostPerKg(profile);
 
-  const totalVariantCostPerKg = totalCostPerKg + Number(profile.packagingOverhead || 0);
-  const profitMarginPerKg = Number(profile.sellingPrice || 0) - totalVariantCostPerKg;
-  const profitMarginPercent = Number(profile.sellingPrice || 0) > 0 ? (profitMarginPerKg / Number(profile.sellingPrice)) * 100 : 0;
+  const isDirty = savedProfile && [
+    'waxCost',
+    'otherMaterials',
+    'labourCost',
+    'electricityCost',
+    'energyCost',
+    'transportCost',
+    'packagingOverhead',
+    'sellingPrice',
+  ].some((k) => Number(profile[k] || 0) !== Number(savedProfile[k] || 0));
 
+  const outOfSyncCount = products.filter((p) => {
+    if (p.prodCostPerUnit !== null && p.prodCostPerUnit !== undefined && Number(p.prodCostPerUnit) > 0) {
+      return false;
+    }
+    const expected = calculateProductPricing(p, profile);
+    return Math.abs(Number(p.totalProdCost || 0) - expected.totalProdCost) > 0.01;
+  }).length;
+
+  const newProductPreview = calculateProductPricing(newProduct as any, profile);
   const filteredProducts = products.filter(p => p.name.toLowerCase().includes(search.toLowerCase()) || p.category?.toLowerCase().includes(search.toLowerCase()));
 
   return (
@@ -133,12 +147,22 @@ export default function DesktopPricing() {
               <button
                 onClick={handleSaveProfile}
                 disabled={isSaving}
-                className="p-2 bg-blue-50 text-blue-600 rounded-lg hover:bg-blue-100 transition-colors"
-                title="Save & Recalculate All"
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  isDirty || outOfSyncCount > 0
+                    ? 'bg-blue-600 text-white hover:bg-blue-700 shadow-sm'
+                    : 'bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-400'
+                } disabled:opacity-50`}
+                title="Save & Recalculate All Dynamic Products"
               >
-                <Save className="h-4 w-4" />
+                <Save className="h-3.5 w-3.5" />
+                <span>{isSaving ? 'Saving...' : 'Save & Sync'}</span>
               </button>
             </div>
+            {(isDirty || outOfSyncCount > 0) && (
+              <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300">
+                Global costs updated to ₹{totalCostPerKg.toFixed(2)}/KG. Click <strong>Save &amp; Sync</strong> to recalculate Dynamic Products.
+              </div>
+            )}
             
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
@@ -169,6 +193,7 @@ export default function DesktopPricing() {
                 <div className="col-span-2">
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Pkg. Overhead (₹/KG)</label>
                   <input type="number" step="any" value={profile.packagingOverhead} onChange={(e) => handleBaseCostChange('packagingOverhead', e.target.value)} className="mt-1 w-full rounded-xl border border-gray-200 p-2 text-sm dark:border-gray-800 dark:bg-gray-950" />
+                  <p className="mt-1 text-[10px] text-gray-400">Used for Bulk Selling Price/KG only (excluded from Dynamic Products base rate)</p>
                 </div>
               </div>
 
@@ -249,14 +274,38 @@ export default function DesktopPricing() {
                 <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
                   {filteredProducts.map((p) => (
                     <tr key={p.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors">
-                      <td className="px-4 py-3 font-medium text-gray-900 dark:text-white">{p.name}</td>
+                      <td className="px-4 py-3 font-medium text-gray-900 dark:text-white">
+                        <div className="flex items-center gap-2">
+                          <span>{p.name}</span>
+                          {p.prodCostPerUnit !== null && p.prodCostPerUnit !== undefined && Number(p.prodCostPerUnit) > 0 ? (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400">
+                              Manual
+                            </span>
+                          ) : Number(p.extraPackagingCost || 0) > 0 ? (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                              Auto + Box
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                              Auto
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="px-4 py-3 text-center text-gray-500">
                         <span className="px-2 py-1 rounded-md bg-gray-100 dark:bg-gray-800 text-xs font-medium">
                           {p.category}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-center">{p.weightKg * p.qty} KG</td>
-                      <td className="px-4 py-3 text-right text-gray-500">₹{p.totalProdCost.toFixed(2)}</td>
+                      <td className="px-4 py-3 text-right text-gray-500">
+                        <div>₹{p.totalProdCost.toFixed(2)}</div>
+                        {!(p.prodCostPerUnit !== null && p.prodCostPerUnit !== undefined && Number(p.prodCostPerUnit) > 0) && Number(p.extraPackagingCost || 0) > 0 && (
+                          <div className="text-[10px] text-amber-600 dark:text-amber-400">
+                            incl. ₹{(Number(p.extraPackagingCost) * Number(p.qty || 1)).toFixed(2)} box/cup
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-right font-semibold text-gray-900 dark:text-white">₹{p.sellingPrice.toFixed(2)}</td>
                       <td className={`px-4 py-3 text-right font-bold ${p.marginAmt >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                         ₹{p.marginAmt.toFixed(2)}
@@ -323,6 +372,18 @@ export default function DesktopPricing() {
                   <label className="block text-sm font-medium mb-1">Quantity in Case *</label>
                   <input required type="number" step="any" value={newProduct.qty || ''} onChange={e => setNewProduct({...newProduct, qty: (e.target.value as any)})} className="w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950" />
                 </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">Extra Pack/Box Cost (₹/Unit)</label>
+                  <input type="number" step="any" min="0" value={newProduct.extraPackagingCost || ''} placeholder="0" onChange={e => setNewProduct({...newProduct, extraPackagingCost: (e.target.value as any)})} className="w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">Manual Cost Override (₹)</label>
+                  <input type="number" step="any" min="0" value={newProduct.prodCostPerUnit} placeholder="Leave blank for Auto" onChange={e => setNewProduct({...newProduct, prodCostPerUnit: e.target.value})} className="w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950" />
+                </div>
+              </div>
+              <div className="rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/50 p-3 text-xs text-blue-900 dark:text-blue-200 flex justify-between items-center">
+                <span>Calculated Prod Cost (at ₹{totalCostPerKg.toFixed(2)}/KG):</span>
+                <span className="font-bold text-sm">₹{newProductPreview.totalProdCost.toFixed(2)}</span>
               </div>
               <div className="pt-4 flex justify-end gap-3">
                 <button type="button" onClick={() => setShowCreateModal(false)} className="px-4 py-2 rounded-xl text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800 transition-colors">

@@ -1,6 +1,7 @@
 export interface PricingProductInput {
-  weightKg: number;
-  qty: number;
+  weightKg?: number | null;
+  qty?: number | null;
+  extraPackagingCost?: number | null;
   prodCostPerUnit?: number | null;
   sellingPrice: number;
   regionalPrice?: number | null;
@@ -17,62 +18,79 @@ export interface GlobalCostingProfile {
   packagingOverhead: number;
 }
 
+function round4(value: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((n + Number.EPSILON) * 10000) / 10000;
+}
+
 /**
- * Reusable Calculation Service for Product Pricing
- * Contains exact formulas used in the legacy pricing engine.
+ * Total 1 KG manufacturing base cost (excludes Pkg. Overhead, which is tracked separately for Bulk/KG margin).
+ */
+export function computeGlobalCostPerKg(globalProfile: GlobalCostingProfile): number {
+  return round4(
+    Number(globalProfile.waxCost || 0) +
+      Number(globalProfile.otherMaterials || 0) +
+      Number(globalProfile.labourCost || 0) +
+      Number(globalProfile.electricityCost || 0) +
+      Number(globalProfile.energyCost || 0) +
+      Number(globalProfile.transportCost || 0)
+  );
+}
+
+/**
+ * Reusable Calculation Service for Dynamic Product Pricing.
+ * - Dynamic mode (default when prodCostPerUnit is empty/null):
+ *   totalProdCost = (weightKg * qty * globalCostPerKg) + (extraPackagingCost * qty)
+ * - Manual override mode (only when prodCostPerUnit > 0 is explicitly set):
+ *   totalProdCost = prodCostPerUnit * qty
  */
 export function calculateProductPricing(
   product: PricingProductInput,
   globalProfile: GlobalCostingProfile
 ) {
-  // 1. Calculate Global 1KG Cost
-  const globalCostPerKg = 
-    Number(globalProfile.waxCost || 0) + 
-    Number(globalProfile.otherMaterials || 0) + 
-    Number(globalProfile.labourCost || 0) + 
-    Number(globalProfile.electricityCost || 0) + 
-    Number(globalProfile.energyCost || 0) + 
-    Number(globalProfile.transportCost || 0);
-    
-  const globalTotalCostPerKg = globalCostPerKg + Number(globalProfile.packagingOverhead || 0);
-  
-  // 2. Use Override or Global Cost
-  const hasOverride = (product.prodCostPerUnit !== null && product.prodCostPerUnit !== undefined && product.prodCostPerUnit !== 0 && String(product.prodCostPerUnit) !== '');
-  
-  // 3. Product Calculations
+  const globalCostPerKg = computeGlobalCostPerKg(globalProfile);
   const weight = Number(product.weightKg) || 0;
-  const qty = Number(product.qty) || 1;
+  const qty = Number(product.qty) > 0 ? Number(product.qty) : 1;
   const sellingPrice = Number(product.sellingPrice) || 0;
-  
-  const totalWeight = weight * qty;
-  
+  const extraPkgPerUnit = Math.max(0, Number(product.extraPackagingCost) || 0);
+
+  const rawOverride = product.prodCostPerUnit;
+  const hasOverride =
+    rawOverride !== null &&
+    rawOverride !== undefined &&
+    String(rawOverride).trim() !== '' &&
+    Number(rawOverride) > 0;
+
+  const totalWeight = round4(weight * qty);
+  const baseGlobalCost = round4(totalWeight * globalCostPerKg);
+  const extraPackagingTotal = round4(extraPkgPerUnit * qty);
+
   let totalProdCost = 0;
   let effectiveProdCostPerUnit = 0;
-  
+
   if (hasOverride) {
-    effectiveProdCostPerUnit = Number(product.prodCostPerUnit);
-    totalProdCost = effectiveProdCostPerUnit * qty;
+    effectiveProdCostPerUnit = round4(Number(rawOverride));
+    totalProdCost = round4(effectiveProdCostPerUnit * qty);
   } else {
-    // If no override, calculate cost based on total weight * global cost per KG
-    totalProdCost = totalWeight * globalTotalCostPerKg;
-    // For return mapping, determine the effective unit cost
-    effectiveProdCostPerUnit = totalProdCost / qty;
+    totalProdCost = round4(baseGlobalCost + extraPackagingTotal);
+    effectiveProdCostPerUnit = round4(totalProdCost / qty);
   }
-  
-  // Margins calculated based on sellingPrice (identical to legacy UI logic)
-  const marginAmt = sellingPrice - totalProdCost;
-  const marginPct = sellingPrice > 0 ? (marginAmt / sellingPrice) * 100 : 0;
-  
-  // Selling Cost per KG
-  const sellingCostPerKg = totalWeight > 0 ? sellingPrice / totalWeight : 0;
-  
-  return { 
-    totalProdCost, 
-    marginAmt, 
-    marginPct, 
-    sellingCostPerKg, 
+
+  const marginAmt = round4(sellingPrice - totalProdCost);
+  const marginPct = sellingPrice > 0 ? round4((marginAmt / sellingPrice) * 100) : 0;
+  const sellingCostPerKg = totalWeight > 0 ? round4(sellingPrice / totalWeight) : 0;
+
+  return {
+    totalProdCost,
+    marginAmt,
+    marginPct,
+    sellingCostPerKg,
     effectiveProdCostPerUnit,
-    // Keep this for backwards compatibility if any component strictly expects it
-    effectiveProdCostPerKg: effectiveProdCostPerUnit
+    effectiveProdCostPerKg: effectiveProdCostPerUnit,
+    globalCostPerKg,
+    baseGlobalCost,
+    extraPackagingTotal,
+    isAutoGlobal: !hasOverride,
   };
 }

@@ -167,13 +167,14 @@ model Product {
   updatedAt     DateTime @updatedAt
 
   // Pricing Engine Fields
-  weightKg         Float? @default(1)
-  qty              Int    @default(1)
-  prodCostPerUnit  Float? @map("prodCostPerKg")
-  totalProdCost    Float  @default(0)
-  marginAmt        Float  @default(0)
-  marginPct        Float  @default(0)
-  sellingCostPerKg Float  @default(0)
+  weightKg           Float? @default(1)
+  qty                Int    @default(1)
+  extraPackagingCost Float  @default(0) // Fixed per-unit cup/box cost added on top of Weight * Global Cost/KG
+  prodCostPerUnit    Float? @map("prodCostPerKg") // Optional full manual override (null = auto global)
+  totalProdCost      Float  @default(0)
+  marginAmt          Float  @default(0)
+  marginPct          Float  @default(0)
+  sellingCostPerKg   Float  @default(0)
 
   profileId String? // Links to CostingProfile
   profile   CostingProfile? @relation(fields: [profileId], references: [id])

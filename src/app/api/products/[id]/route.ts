@@ -32,10 +32,22 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     const body = await req.json();
     
     // Fetch global profile for recalculation
-    const profile = await prisma.costingProfile.findFirst();
+    const profile = await prisma.costingProfile.findFirst({ orderBy: { updatedAt: 'desc' } });
     if (!profile) return errorResponse('Global pricing profile not found', 400);
 
-    const calcs = calculateProductPricing(body as any, profile);
+    const parsedExtraPkg = Math.max(0, Number(body.extraPackagingCost) || 0);
+    const parsedOverride =
+      body.prodCostPerUnit !== null &&
+      body.prodCostPerUnit !== undefined &&
+      String(body.prodCostPerUnit).trim() !== '' &&
+      Number(body.prodCostPerUnit) > 0
+        ? Number(body.prodCostPerUnit)
+        : null;
+
+    const calcs = calculateProductPricing(
+      { ...body, extraPackagingCost: parsedExtraPkg, prodCostPerUnit: parsedOverride },
+      profile
+    );
 
     const product = await prisma.product.update({
       where: { id },
@@ -47,10 +59,12 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         status: body.status || 'ACTIVE',
         weightKg: Number(body.weightKg) || 0,
         qty: Number(body.qty) || 1,
-        prodCostPerUnit: body.prodCostPerUnit !== null && body.prodCostPerUnit !== undefined && body.prodCostPerUnit !== '' ? Number(body.prodCostPerUnit) : null,
+        extraPackagingCost: parsedExtraPkg,
+        prodCostPerUnit: parsedOverride,
         sellingPrice: Number(body.sellingPrice) || 0,
         mrp: Number(body.mrp) || 0,
         regionalPrice: Number(body.regionalPrice) || 0,
+        profileId: profile.id,
         // Update stored metrics
         totalProdCost: calcs.totalProdCost,
         marginAmt: calcs.marginAmt,

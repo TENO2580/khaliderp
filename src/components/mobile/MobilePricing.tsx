@@ -1,14 +1,16 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Scale, Package, Battery, Save, Search, Plus, FileSpreadsheet, Edit, Trash2 } from 'lucide-react';
+import { Scale, Package, Battery, Save, Search, Plus, FileSpreadsheet, Edit, Trash2, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import Link from 'next/link';
 import api from '@/lib/api';
+import { computeGlobalCostPerKg, calculateProductPricing } from '@/lib/pricing-engine';
 import MobileFilterBar from './MobileFilterBar';
 
 export default function MobilePricing() {
   const [profile, setProfile] = useState<any>(null);
+  const [savedProfile, setSavedProfile] = useState<any>(null);
   const [products, setProducts] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -24,6 +26,7 @@ export default function MobilePricing() {
     sellingPrice: 0,
     mrp: 0,
     regionalPrice: 0,
+    extraPackagingCost: 0,
     prodCostPerUnit: '' // Optional override
   });
 
@@ -40,6 +43,7 @@ export default function MobilePricing() {
       ]);
 
       setProfile(profileRes.data.data);
+      setSavedProfile(profileRes.data.data);
       setProducts(productsRes.data.data.products);
     } catch (error) {
       toast.error('Failed to fetch pricing data');
@@ -56,7 +60,7 @@ export default function MobilePricing() {
     setIsSaving(true);
     try {
       await api.put('/pricing', profile);
-      toast.success('Global pricing updated & products recalculated!');
+      toast.success('Global pricing saved & products synced!');
       fetchData(); // Refresh everything
     } catch (error) {
       toast.error('Failed to save profile');
@@ -68,9 +72,27 @@ export default function MobilePricing() {
   const handleCreateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await api.post('/products', newProduct);
+      await api.post('/products', {
+        ...newProduct,
+        weightKg: Number(newProduct.weightKg),
+        qty: Number(newProduct.qty || 1),
+        sellingPrice: Number(newProduct.sellingPrice),
+        extraPackagingCost: Number(newProduct.extraPackagingCost || 0),
+        prodCostPerUnit: newProduct.prodCostPerUnit === '' ? null : Number(newProduct.prodCostPerUnit),
+      });
       toast.success('Product created successfully!');
       setShowCreateModal(false);
+      setNewProduct({
+        name: '',
+        category: 'CANDLES',
+        weightKg: 0,
+        qty: 1,
+        sellingPrice: 0,
+        mrp: 0,
+        regionalPrice: 0,
+        extraPackagingCost: 0,
+        prodCostPerUnit: ''
+      });
       fetchData();
     } catch (error) {
       toast.error('Failed to create product');
@@ -96,13 +118,33 @@ export default function MobilePricing() {
     );
   }
 
-  const totalCostPerKg =
-    Number(profile.waxCost || 0) +
-    Number(profile.otherMaterials || 0) +
-    Number(profile.labourCost || 0) +
-    Number(profile.electricityCost || 0) +
-    Number(profile.energyCost || 0) +
-    Number(profile.transportCost || 0);
+  const totalCostPerKg = computeGlobalCostPerKg(profile);
+  const savedGlobalCost = savedProfile ? computeGlobalCostPerKg(savedProfile) : totalCostPerKg;
+  const isDirty = savedProfile ? (
+    Number(profile.waxCost || 0) !== Number(savedProfile.waxCost || 0) ||
+    Number(profile.otherMaterials || 0) !== Number(savedProfile.otherMaterials || 0) ||
+    Number(profile.labourCost || 0) !== Number(savedProfile.labourCost || 0) ||
+    Number(profile.electricityCost || 0) !== Number(savedProfile.electricityCost || 0) ||
+    Number(profile.energyCost || 0) !== Number(savedProfile.energyCost || 0) ||
+    Number(profile.transportCost || 0) !== Number(savedProfile.transportCost || 0) ||
+    Number(profile.packagingOverhead || 0) !== Number(savedProfile.packagingOverhead || 0) ||
+    Number(profile.sellingPrice || 0) !== Number(savedProfile.sellingPrice || 0)
+  ) : false;
+
+  const outOfSyncCount = products.filter((p) => {
+    const isManual = p.prodCostPerUnit !== null && p.prodCostPerUnit !== undefined && Number(p.prodCostPerUnit) > 0;
+    if (isManual) return false;
+    const expected = calculateProductPricing(p, profile).totalProdCost;
+    return Math.abs(Number(p.totalProdCost || 0) - expected) > 0.01;
+  }).length;
+
+  const previewNewProduct = calculateProductPricing({
+    weightKg: Number(newProduct.weightKg || 0),
+    qty: Number(newProduct.qty || 1),
+    sellingPrice: Number(newProduct.sellingPrice || 0),
+    extraPackagingCost: Number(newProduct.extraPackagingCost || 0),
+    prodCostPerUnit: newProduct.prodCostPerUnit === '' ? null : Number(newProduct.prodCostPerUnit),
+  }, profile);
 
   const totalVariantCostPerKg = totalCostPerKg + Number(profile.packagingOverhead || 0);
   const profitMarginPerKg = Number(profile.sellingPrice || 0) - totalVariantCostPerKg;
@@ -134,12 +176,27 @@ export default function MobilePricing() {
               <button
                 onClick={handleSaveProfile}
                 disabled={isSaving}
-                className="p-2 bg-blue-50 text-blue-600 rounded-lg hover:bg-blue-100 transition-colors"
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                  isDirty || outOfSyncCount > 0
+                    ? 'bg-blue-600 text-white hover:bg-blue-700'
+                    : 'bg-blue-50 text-blue-600 hover:bg-blue-100'
+                }`}
                 title="Save & Recalculate All"
               >
-                <Save className="h-4 w-4" />
+                <Save className="h-3.5 w-3.5" />
+                {isSaving ? 'Syncing...' : 'Save & Sync'}
               </button>
             </div>
+            {(isDirty || outOfSyncCount > 0) && (
+              <div className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-500" />
+                <span>
+                  {isDirty
+                    ? `Unsaved changes (₹${totalCostPerKg.toFixed(2)}/KG vs ₹${savedGlobalCost.toFixed(2)}/KG). Tap "Save & Sync" to recalculate products.`
+                    : `${outOfSyncCount} auto product${outOfSyncCount === 1 ? '' : 's'} out of sync with ₹${totalCostPerKg.toFixed(2)}/KG. Tap "Save & Sync" to recalculate.`}
+                </span>
+              </div>
+            )}
 
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
@@ -168,7 +225,9 @@ export default function MobilePricing() {
                   <input type="number" step="any" value={profile.transportCost} onChange={(e) => handleBaseCostChange('transportCost', e.target.value)} className="mt-1 w-full rounded-xl border border-gray-200 p-2 text-sm dark:border-gray-800 dark:bg-gray-950" />
                 </div>
                 <div className="col-span-2">
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Pkg. Overhead (₹/KG)</label>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">
+                    Pkg. Overhead (₹/KG) <span className="font-normal text-gray-400">(Bulk Margin Only)</span>
+                  </label>
                   <input type="number" step="any" value={profile.packagingOverhead} onChange={(e) => handleBaseCostChange('packagingOverhead', e.target.value)} className="mt-1 w-full rounded-xl border border-gray-200 p-2 text-sm dark:border-gray-800 dark:bg-gray-950" />
                 </div>
               </div>
@@ -243,16 +302,49 @@ export default function MobilePricing() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                  {filteredProducts.map((p) => (
+                  {filteredProducts.map((p) => {
+                    const isManual = p.prodCostPerUnit !== null && p.prodCostPerUnit !== undefined && Number(p.prodCostPerUnit) > 0;
+                    const extraPack = Number(p.extraPackagingCost || 0);
+                    const isOutOfSync = !isManual && Math.abs(Number(p.totalProdCost || 0) - calculateProductPricing(p, profile).totalProdCost) > 0.01;
+                    return (
                     <tr key={p.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors">
-                      <td className="px-4 py-3 font-medium text-gray-900 dark:text-white">{p.name}</td>
+                      <td className="px-4 py-3 font-medium text-gray-900 dark:text-white">
+                        <div>{p.name}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                          {isManual ? (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">
+                              Manual
+                            </span>
+                          ) : extraPack > 0 ? (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300">
+                              Auto + Box
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                              Auto
+                            </span>
+                          )}
+                          {isOutOfSync && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/20 text-amber-600 dark:text-amber-300">
+                              Pending Sync
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="px-4 py-3 text-center text-gray-500">
                         <span className="px-2 py-1 rounded-md bg-gray-100 dark:bg-gray-800 text-xs font-medium">
                           {p.category}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-center">{p.weightKg * p.qty} KG</td>
-                      <td className="px-4 py-3 text-right text-gray-500">₹{p.totalProdCost.toFixed(2)}</td>
+                      <td className="px-4 py-3 text-center">{Number((p.weightKg * p.qty).toFixed(4))} KG</td>
+                      <td className="px-4 py-3 text-right text-gray-500">
+                        <div>₹{p.totalProdCost.toFixed(2)}</div>
+                        {!isManual && extraPack > 0 && (
+                          <div className="text-[10px] text-purple-600 dark:text-purple-400">
+                            incl. ₹{(extraPack * (Number(p.qty) || 1)).toFixed(2)} box/cup
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-right font-semibold text-gray-900 dark:text-white">₹{p.sellingPrice.toFixed(2)}</td>
                       <td className={`px-4 py-3 text-right font-bold ${p.marginAmt >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                         ₹{p.marginAmt.toFixed(2)}
@@ -271,7 +363,8 @@ export default function MobilePricing() {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                   {filteredProducts.length === 0 && (
                     <tr>
                       <td colSpan={8} className="px-4 py-8 text-center text-gray-500">No products found.</td>
@@ -318,6 +411,28 @@ export default function MobilePricing() {
                 <div>
                   <label className="block text-sm font-medium mb-1">Quantity in Case *</label>
                   <input required type="number" step="any" value={newProduct.qty || ''} onChange={e => setNewProduct({ ...newProduct, qty: (e.target.value as any) })} className="w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">Extra Pack / Box Cost (₹)</label>
+                  <input type="number" step="any" min="0" value={newProduct.extraPackagingCost || ''} onChange={e => setNewProduct({ ...newProduct, extraPackagingCost: (e.target.value as any) })} placeholder="0" className="w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">Manual Override (₹)</label>
+                  <input type="number" step="any" min="0" value={newProduct.prodCostPerUnit} onChange={e => setNewProduct({ ...newProduct, prodCostPerUnit: e.target.value })} placeholder="Auto if empty" className="w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950" />
+                </div>
+              </div>
+              <div className="rounded-xl bg-gray-50 dark:bg-gray-800/50 border border-gray-200 dark:border-gray-800 p-3 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-gray-500">Global Base (₹{totalCostPerKg.toFixed(2)}/KG)</span>
+                  <span className="font-medium">₹{previewNewProduct.baseGlobalCost.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-gray-500">Extra Pack/Box Total</span>
+                  <span className="font-medium">₹{previewNewProduct.extraPackagingTotal.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between pt-1 border-t border-gray-200 dark:border-gray-700 font-semibold">
+                  <span>Estimated Prod Cost</span>
+                  <span>₹{previewNewProduct.totalProdCost.toFixed(2)}</span>
                 </div>
               </div>
               <div className="pt-4 flex justify-end gap-3">

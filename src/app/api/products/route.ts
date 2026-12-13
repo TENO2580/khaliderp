@@ -61,13 +61,25 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     
     // First, fetch the global costing profile to calculate margins
-    const profile = await prisma.costingProfile.findFirst();
+    const profile = await prisma.costingProfile.findFirst({ orderBy: { updatedAt: 'desc' } });
     if (!profile) {
       return errorResponse('No pricing profile found. Please save global pricing first.', 400);
     }
 
+    const parsedExtraPkg = Math.max(0, Number(body.extraPackagingCost) || 0);
+    const parsedOverride =
+      body.prodCostPerUnit !== null &&
+      body.prodCostPerUnit !== undefined &&
+      String(body.prodCostPerUnit).trim() !== '' &&
+      Number(body.prodCostPerUnit) > 0
+        ? Number(body.prodCostPerUnit)
+        : null;
+
     // Calculate economics before saving
-    const calcs = calculateProductPricing(body as any, profile);
+    const calcs = calculateProductPricing(
+      { ...body, extraPackagingCost: parsedExtraPkg, prodCostPerUnit: parsedOverride },
+      profile
+    );
 
     const product = await prisma.product.create({
       data: {
@@ -78,7 +90,8 @@ export async function POST(req: NextRequest) {
         status: body.status || 'ACTIVE',
         weightKg: Number(body.weightKg) || 0,
         qty: Number(body.qty) || 1,
-        prodCostPerUnit: body.prodCostPerUnit !== null && body.prodCostPerUnit !== undefined && body.prodCostPerUnit !== '' ? Number(body.prodCostPerUnit) : null,
+        extraPackagingCost: parsedExtraPkg,
+        prodCostPerUnit: parsedOverride,
         sellingPrice: Number(body.sellingPrice) || 0,
         mrp: Number(body.mrp) || 0,
         regionalPrice: Number(body.regionalPrice) || 0,
