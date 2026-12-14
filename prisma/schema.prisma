@@ -42,6 +42,7 @@ model User {
   productions          Production[]
   employee             Employee?
   activityLogs         ActivityLog[]
+  aiConnectorTokens    AiConnectorToken[]
 
   @@index([role])
   @@index([isActive])
@@ -1529,4 +1530,95 @@ model MappingPreset {
 
   @@index([module])
   @@map("mapping_presets")
+}
+
+// ============================================
+// AI CONNECTORS & OAUTH 2.1 (MCP / OPENAPI)
+// ============================================
+
+model AiConnectorPolicy {
+  id                  String   @id @default("default")
+  isEnabled           Boolean  @default(true)
+  allowedScopes       String[] @default(["dashboard:read", "inventory:read", "sales:read", "customers:read", "production:read", "pricing:read", "reports:read"])
+  hideSensitiveFields Boolean  @default(true)
+  updatedById         String?
+  updatedAt           DateTime @updatedAt
+
+  @@map("ai_connector_policies")
+}
+
+model OAuthClient {
+  id                        String   @id @default(cuid())
+  clientId                  String   @unique
+  clientSecretHash          String?
+  clientName                String
+  redirectUris              String[]
+  grantTypes                String[] @default(["authorization_code", "refresh_token"])
+  tokenEndpointAuthMethod String   @default("none")
+  createdAt                 DateTime @default(now())
+
+  @@map("oauth_clients")
+}
+
+model OAuthAuthorizationCode {
+  id                  String    @id @default(cuid())
+  codeHash            String    @unique
+  clientId            String
+  userId              String
+  redirectUri         String
+  scope               String
+  codeChallenge       String
+  codeChallengeMethod String    @default("S256")
+  clientOrigin        String?
+  expiresAt           DateTime
+  usedAt              DateTime?
+  createdAt           DateTime  @default(now())
+
+  @@index([clientId])
+  @@index([expiresAt])
+  @@map("oauth_authorization_codes")
+}
+
+model AiConnectorToken {
+  id               String           @id @default(cuid())
+  name             String
+  platform         String           @default("CUSTOM") // CHATGPT, CLAUDE, GEMINI, CUSTOM
+  tokenType        String           @default("API_KEY") // OAUTH, API_KEY
+  tokenHash        String           @unique
+  refreshTokenHash String?          @unique
+  tokenPrefix      String
+  userId           String
+  user             User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientId         String?
+  clientOrigin     String?
+  allowedScopes    Json?
+  isActive         Boolean          @default(true)
+  lastUsedAt       DateTime?
+  lastToolUsed     String?
+  expiresAt        DateTime?
+  revokedAt        DateTime?
+  createdAt        DateTime         @default(now())
+  logs             AiConnectorLog[]
+
+  @@index([userId])
+  @@index([clientId])
+  @@map("ai_connector_tokens")
+}
+
+model AiConnectorLog {
+  id            String            @id @default(cuid())
+  tokenId       String?
+  token         AiConnectorToken? @relation(fields: [tokenId], references: [id], onDelete: SetNull)
+  userId        String?
+  platform      String?
+  toolName      String
+  scopeRequired String
+  allowed       Boolean
+  summary       String?
+  ipAddress     String?
+  createdAt     DateTime          @default(now())
+
+  @@index([createdAt])
+  @@index([tokenId])
+  @@map("ai_connector_logs")
 }

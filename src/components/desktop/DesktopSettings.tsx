@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Settings, Shield, Building, Database, Save, RotateCcw, UserCircle, Monitor, Download, FileSpreadsheet, CheckCircle2, Loader2 } from 'lucide-react';
+import { Settings, Shield, Building, Database, Save, RotateCcw, UserCircle, Monitor, Download, FileSpreadsheet, CheckCircle2, Loader2, Plug } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import { formatDate } from '@/lib/utils';
 import { useAuth, applyGlobalPreferences } from '@/lib/auth';
+import AiConnectorsManager from '@/components/settings/AiConnectorsManager';
 
 export default function DesktopSettings() {
   const { user, updateUser } = useAuth();
@@ -68,6 +69,14 @@ export default function DesktopSettings() {
     tableDensity: 'comfortable',
     tableLayout: 'full'
   });
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requestedTab = params.get('tab');
+    if (requestedTab && ['company', 'permissions', 'backup', 'customization', 'connectors'].includes(requestedTab)) {
+      setActiveTab(requestedTab);
+    }
+  }, []);
 
   useEffect(() => {
     // If we have database preferences from user context, use those, else local
@@ -138,7 +147,7 @@ export default function DesktopSettings() {
       </div>
 
       {/* Tabs */}
-      <div className="flex space-x-2 border-b border-gray-200 dark:border-gray-800">
+      <div className="flex space-x-2 overflow-x-auto border-b border-gray-200 dark:border-gray-800 whitespace-nowrap">
         <button
           onClick={() => setActiveTab('company')}
           className={`flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition-colors ${
@@ -178,6 +187,16 @@ export default function DesktopSettings() {
           }`}
         >
           <Monitor className="h-4 w-4" /> Customization
+        </button>
+        <button
+          onClick={() => setActiveTab('connectors')}
+          className={`flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition-colors ${
+            activeTab === 'connectors'
+              ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400'
+              : 'border-transparent text-gray-500 hover:text-gray-900 dark:hover:text-white'
+          }`}
+        >
+          <Plug className="h-4 w-4" /> AI Connectors
         </button>
       </div>
 
@@ -517,6 +536,9 @@ export default function DesktopSettings() {
           </div>
         </div>
       )}
+
+      {/* AI Connectors Tab */}
+      {activeTab === 'connectors' && <AiConnectorsManager />}
     </div>
   );
 }

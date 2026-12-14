@@ -14,6 +14,7 @@ import {
   Globe,
   Lightbulb,
   History,
+  Plug,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -111,6 +112,12 @@ export const NAV_ITEMS: NavItem[] = [
     href: '/dashboard/intelligence',
     icon: Lightbulb,
     permission: 'dashboard:read', // Giving default access to those with dashboard access for now
+  },
+  {
+    title: 'AI Connectors',
+    href: '/dashboard/connectors',
+    icon: Plug,
+    permission: 'settings:read',
   },
   {
     title: 'Settings',

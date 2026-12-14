@@ -135,7 +135,7 @@ export async function GET(req: NextRequest) {
     const todaysExpenses = Number(row.todaysExpenses || 0);
     const periodProductionCost = Number(row.periodProductionCost || 0);
     const waxStock = unifiedInventory.totals.batchWaxStockKg;
-    const finishedGoodsStock = unifiedInventory.totals.signedNetCandleRemainingKg;
+    const finishedGoodsStock = unifiedInventory.totals.positiveBatchRemainingKg;
     const inventoryValue = unifiedInventory.totals.totalInventoryValue;
     const outstandingCredit = Number(row.outstandingCredit || 0);
     const productionToday = Number(row.productionToday || 0);
@@ -244,14 +244,14 @@ export async function GET(req: NextRequest) {
       dailySalesTrend.push({ date: dateStr, TotalSales: salesDayMap.get(dateStr) || 0 });
     }
 
-    // 5) Production vs Sales by batch (canonical attributed sales, signed remaining)
+    // 5) Production vs Sales by batch (canonical attributed sales, non-negative remaining matching Batches UI)
     const productionVsSales = unifiedInventory.batches
       .slice(-5)
       .map((b: any) => ({
         batchName: b.batchNumber,
         Produced: b.producedQty,
         Sold: b.totalAttributedSalesKg,
-        Remaining: b.remainingQty,
+        Remaining: b.positiveRemainingKg,
       }));
 
     // 6) Inventory health (exact signed balances from unified service)

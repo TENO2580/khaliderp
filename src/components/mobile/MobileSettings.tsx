@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Settings, Shield, Building, Database, Save, RotateCcw, UserCircle, Monitor } from 'lucide-react';
+import { Settings, Shield, Building, Database, Save, RotateCcw, UserCircle, Monitor, Plug } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 import { formatDate } from '@/lib/utils';
 import { useAuth, applyGlobalPreferences } from '@/lib/auth';
+import AiConnectorsManager from '@/components/settings/AiConnectorsManager';
 
 export default function MobileSettings() {
   const { user, updateUser } = useAuth();
@@ -41,6 +42,14 @@ export default function MobileSettings() {
     tableDensity: 'comfortable',
     tableLayout: 'full'
   });
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requestedTab = params.get('tab');
+    if (requestedTab && ['company', 'permissions', 'backup', 'customization', 'connectors'].includes(requestedTab)) {
+      setActiveTab(requestedTab);
+    }
+  }, []);
 
   useEffect(() => {
     // If we have database preferences from user context, use those, else local
@@ -148,6 +157,16 @@ export default function MobileSettings() {
           }`}
         >
           <Monitor className="h-4 w-4" /> Display
+        </button>
+        <button
+          onClick={() => setActiveTab('connectors')}
+          className={`flex items-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-sm font-semibold transition-all ${
+            activeTab === 'connectors'
+              ? 'bg-emerald-600 text-white shadow-md'
+              : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200 dark:bg-gray-900 dark:border-gray-800 dark:text-gray-400'
+          }`}
+        >
+          <Plug className="h-4 w-4" /> Connectors
         </button>
       </div>
 
@@ -434,6 +453,9 @@ export default function MobileSettings() {
           </div>
         </div>
       )}
+
+      {/* AI Connectors Tab */}
+      {activeTab === 'connectors' && <AiConnectorsManager />}
     </div>
   );
 }
