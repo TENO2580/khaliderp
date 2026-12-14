@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Check,
+  ChevronDown,
   Copy,
   Key,
   Loader2,
@@ -61,6 +62,13 @@ interface ConnectorLog {
   token?: { name: string; tokenPrefix: string } | null;
 }
 
+interface CreatedOAuthApp {
+  client_id: string;
+  client_secret?: string;
+  client_name: string;
+  redirect_uris: string[];
+}
+
 export default function AiConnectorsManager() {
   const [policy, setPolicy] = useState<PolicyState | null>(null);
   const [savedPolicy, setSavedPolicy] = useState<PolicyState | null>(null);
@@ -70,10 +78,16 @@ export default function AiConnectorsManager() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  const [guideTab, setGuideTab] = useState<'claude' | 'chatgpt' | 'gemini'>('claude');
+  const [guideTab, setGuideTab] = useState<'chatgpt' | 'claude' | 'gemini'>('chatgpt');
   const [origin, setOrigin] = useState('https://your-erp-domain.vercel.app');
 
-  // Create API Key Form State
+  // Optional pre-registered OAuth App credentials (for ChatGPT/Claude "Advanced OAuth Settings" if needed)
+  const [showOAuthCreds, setShowOAuthCreds] = useState(false);
+  const [creatingOAuthApp, setCreatingOAuthApp] = useState(false);
+  const [createdOAuthApp, setCreatedOAuthApp] = useState<CreatedOAuthApp | null>(null);
+
+  // Collapsed Advanced Developer API Keys (optional fallback)
+  const [showDeveloperSection, setShowDeveloperSection] = useState(false);
   const [showKeyForm, setShowKeyForm] = useState(false);
   const [creatingKey, setCreatingKey] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
@@ -110,7 +124,7 @@ export default function AiConnectorsManager() {
   const copyText = async (value: string, label: string) => {
     try {
       await navigator.clipboard.writeText(value);
-      toast.success(`${label} copied to clipboard`);
+      toast.success(`${label} copied`);
     } catch {
       toast.error('Clipboard copy failed');
     }
@@ -138,7 +152,7 @@ export default function AiConnectorsManager() {
       });
       setPolicy(res.data.data);
       setSavedPolicy(res.data.data);
-      toast.success('AI connector permissions saved!');
+      toast.success('AI Connector permissions saved!');
     } catch (err: any) {
       toast.error(err?.response?.data?.message || 'Failed to save connector permissions');
     } finally {
@@ -146,10 +160,27 @@ export default function AiConnectorsManager() {
     }
   };
 
+  const handleGenerateOAuthApp = async () => {
+    setCreatingOAuthApp(true);
+    try {
+      const res = await api.post('/settings/connectors', {
+        type: 'OAUTH_CLIENT',
+        name: 'ChatGPT & Claude Plugin Connector',
+      });
+      setCreatedOAuthApp(res.data.data.oauthApp);
+      setShowOAuthCreds(true);
+      toast.success('Plugin OAuth Client ID & Secret generated!');
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Failed to create OAuth Client credentials');
+    } finally {
+      setCreatingOAuthApp(false);
+    }
+  };
+
   const handleCreateKey = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newKeyName.trim()) {
-      toast.error('Please enter a name for this key');
+      toast.error('Please enter a label for this key');
       return;
     }
     setCreatingKey(true);
@@ -162,10 +193,10 @@ export default function AiConnectorsManager() {
       setRevealedKey(res.data.data.plainTextKey);
       setShowKeyForm(false);
       setNewKeyName('');
-      toast.success('API Key generated! Copy it now — it will not be shown again.');
+      toast.success('Key generated! Copy it now.');
       fetchConnectorsData();
     } catch (err: any) {
-      toast.error(err?.response?.data?.message || 'Failed to generate API key');
+      toast.error(err?.response?.data?.message || 'Failed to generate key');
     } finally {
       setCreatingKey(false);
     }
@@ -174,21 +205,21 @@ export default function AiConnectorsManager() {
   const handleToggleToken = async (tok: ConnectorToken) => {
     try {
       await api.patch(`/settings/connectors/tokens/${tok.id}`, { isActive: !tok.isActive });
-      toast.success(tok.isActive ? 'Connector paused' : 'Connector re-enabled');
+      toast.success(tok.isActive ? 'Connection paused' : 'Connection active');
       fetchConnectorsData();
     } catch {
-      toast.error('Failed to update connector state');
+      toast.error('Failed to update connection state');
     }
   };
 
   const handleRevokeToken = async (tok: ConnectorToken) => {
-    if (!confirm(`Revoke "${tok.name}" permanently? Any AI using it will lose access immediately.`)) return;
+    if (!confirm(`Disconnect "${tok.name}"? The AI app will immediately lose access.`)) return;
     try {
       await api.delete(`/settings/connectors/tokens/${tok.id}`);
-      toast.success('Connector access revoked');
+      toast.success('AI app disconnected');
       fetchConnectorsData();
     } catch {
-      toast.error('Failed to revoke connector');
+      toast.error('Failed to disconnect app');
     }
   };
 
@@ -207,7 +238,7 @@ export default function AiConnectorsManager() {
       JSON.stringify([...policy.allowedScopes].sort()) !==
         JSON.stringify([...savedPolicy.allowedScopes].sort()));
 
-  const mcpUrl = `${origin}/api/mcp`;
+  const connectorUrl = `${origin}/api/mcp`;
   const openapiUrl = `${origin}/api/connector/openapi.json`;
 
   const groupedScopes = {
@@ -226,10 +257,10 @@ export default function AiConnectorsManager() {
           <div>
             <h2 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
               <Plug className="h-5 w-5 text-emerald-500" />
-              External AI Connectors (ChatGPT, Claude &amp; Gemini)
+              AI Plugins &amp; App Connectors (ChatGPT, Claude &amp; Gemini)
             </h2>
             <p className="text-xs sm:text-sm text-gray-500 mt-1">
-              Control what AI assistants can see and connect your ERP via OAuth 2.1 MCP or OpenAPI Keys.
+              Connect Tripidio ERP inside ChatGPT Plugins or Claude Connectors using OAuth sign-in, and control what data AI can see.
             </p>
           </div>
           <button
@@ -250,10 +281,10 @@ export default function AiConnectorsManager() {
           <label className="flex items-start justify-between gap-3 rounded-xl border border-gray-200 dark:border-gray-800 p-4 cursor-pointer hover:bg-gray-50/70 dark:hover:bg-gray-800/40">
             <div>
               <div className="text-sm font-semibold text-gray-900 dark:text-white">
-                Enable AI Connectors
+                Enable AI App Connectors
               </div>
               <div className="text-xs text-gray-500 mt-0.5">
-                Master switch for ChatGPT, Claude, and Gemini OAuth &amp; API Key access.
+                Allow ChatGPT, Claude, and Gemini plugins to connect with your Tripidio login.
               </div>
             </div>
             <input
@@ -271,7 +302,7 @@ export default function AiConnectorsManager() {
                 Mask Employee Salaries &amp; Customer Phones
               </div>
               <div className="text-xs text-gray-500 mt-0.5">
-                Extra safeguard hiding personal phone numbers and salary values even if those modules are enabled.
+                Hide personal phone numbers and staff salary figures even if those modules are enabled.
               </div>
             </div>
             <input
@@ -284,6 +315,175 @@ export default function AiConnectorsManager() {
         </div>
       </div>
 
+      {/* Connect Plugin / App Guide (No API Key Required) */}
+      <div className="rounded-2xl border border-gray-200/80 bg-white p-5 sm:p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900 space-y-4">
+        <div>
+          <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-emerald-500" />
+            Connect Inside ChatGPT, Claude or Gemini (OAuth App Login)
+          </h3>
+          <p className="text-xs text-gray-500">
+            No API key needed — copy this Connector URL into ChatGPT Plugins or Claude Connectors, then sign in on the Tripidio Authorize popup.
+          </p>
+        </div>
+
+        {/* Single Prominent Plugin Connector URL */}
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-50/50 dark:bg-emerald-950/20 p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+            Tripidio Plugin / Connector URL
+          </div>
+          <div className="mt-1.5 flex items-center justify-between gap-2">
+            <code className="text-xs sm:text-sm font-mono font-semibold text-gray-900 dark:text-white break-all">
+              {connectorUrl}
+            </code>
+            <button
+              type="button"
+              onClick={() => copyText(connectorUrl, 'Plugin Connector URL')}
+              className="shrink-0 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 flex items-center gap-1.5 shadow-sm"
+            >
+              <Copy className="h-3.5 w-3.5" /> Copy URL
+            </button>
+          </div>
+        </div>
+
+        {/* Platform Switcher */}
+        <div className="flex flex-wrap gap-2 border-b border-gray-200 dark:border-gray-800 pb-3">
+          {(['chatgpt', 'claude', 'gemini'] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setGuideTab(tab)}
+              className={`rounded-xl px-4 py-1.5 text-xs font-semibold capitalize transition-colors ${
+                guideTab === tab
+                  ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300'
+              }`}
+            >
+              {tab === 'chatgpt' ? 'ChatGPT (Plugins)' : tab === 'claude' ? 'Claude (Connectors)' : 'Gemini'}
+            </button>
+          ))}
+        </div>
+
+        {guideTab === 'chatgpt' && (
+          <div className="rounded-xl bg-gray-50 dark:bg-gray-950/60 border border-gray-200 dark:border-gray-800 p-4 text-xs space-y-2.5 text-gray-600 dark:text-gray-300">
+            <div className="font-semibold text-gray-900 dark:text-white">
+              How to connect in ChatGPT (Plugins → Add):
+            </div>
+            <ol className="list-decimal pl-5 space-y-1.5">
+              <li>
+                Open <strong>ChatGPT</strong> → click <strong>Plugins</strong> in the left sidebar → click <strong>Add ▾</strong> (top right) → select <strong>Add custom MCP server / App</strong>.
+              </li>
+              <li>
+                Enter Name: <strong>Tripidio ERP</strong> and paste the URL: <code className="font-mono text-emerald-600 dark:text-emerald-400">{connectorUrl}</code>.
+              </li>
+              <li>
+                Set Authentication to <strong>OAuth</strong> and click Create / Connect.
+              </li>
+              <li>
+                Tripidio opens <strong>Authorize AI Connector</strong> showing your permitted modules from Settings — enter your Tripidio Email &amp; Password and click <strong>Sign In &amp; Connect</strong>.
+              </li>
+            </ol>
+          </div>
+        )}
+
+        {guideTab === 'claude' && (
+          <div className="rounded-xl bg-gray-50 dark:bg-gray-950/60 border border-gray-200 dark:border-gray-800 p-4 text-xs space-y-2.5 text-gray-600 dark:text-gray-300">
+            <div className="font-semibold text-gray-900 dark:text-white">
+              How to connect in Claude (Custom Connector):
+            </div>
+            <ol className="list-decimal pl-5 space-y-1.5">
+              <li>
+                Open <strong>Claude</strong> → go to <strong>Settings → Connectors</strong> → click <strong>Add custom connector</strong>.
+              </li>
+              <li>
+                Enter Name: <strong>Tripidio ERP</strong> and paste <code className="font-mono text-emerald-600 dark:text-emerald-400">{connectorUrl}</code> as the Remote MCP Server URL.
+              </li>
+              <li>
+                Click <strong>Add / Connect</strong> → Tripidio&apos;s <strong>Authorize AI Connector</strong> login popup opens automatically showing your active Settings scopes.
+              </li>
+            </ol>
+          </div>
+        )}
+
+        {guideTab === 'gemini' && (
+          <div className="rounded-xl bg-gray-50 dark:bg-gray-950/60 border border-gray-200 dark:border-gray-800 p-4 text-xs space-y-2 text-gray-600 dark:text-gray-300">
+            <div className="font-semibold text-gray-900 dark:text-white">
+              How to connect in Gemini:
+            </div>
+            <ol className="list-decimal pl-5 space-y-1.5">
+              <li>
+                Open <strong>Gemini → Connected Apps / Extensions</strong> (or Gemini CLI MCP settings) and add Remote MCP URL <code className="font-mono text-emerald-600 dark:text-emerald-400">{connectorUrl}</code>.
+              </li>
+              <li>
+                Sign in with OAuth on Tripidio&apos;s <strong>Authorize AI Connector</strong> screen.
+              </li>
+            </ol>
+          </div>
+        )}
+
+        {/* Optional Pre-Registered OAuth Client ID & Secret helper */}
+        <div className="border-t border-gray-100 dark:border-gray-800 pt-3">
+          <button
+            type="button"
+            onClick={() => setShowOAuthCreds((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+          >
+            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showOAuthCreds ? 'rotate-180' : ''}`} />
+            Did ChatGPT or Claude ask you for a Client ID &amp; Client Secret? (Optional)
+          </button>
+
+          {showOAuthCreds && (
+            <div className="mt-3 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950 p-4 space-y-3 text-xs">
+              <p className="text-gray-600 dark:text-gray-300">
+                Most ChatGPT &amp; Claude apps register automatically without a Client ID. Only if the app&apos;s &ldquo;Advanced OAuth Settings&rdquo; asks you to enter a <strong>Client ID</strong> and <strong>Client Secret</strong>, generate a pair here:
+              </p>
+              <button
+                type="button"
+                onClick={handleGenerateOAuthApp}
+                disabled={creatingOAuthApp}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-gray-900 dark:bg-white text-white dark:text-gray-900 px-3.5 py-2 text-xs font-semibold hover:opacity-90"
+              >
+                {creatingOAuthApp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                Generate OAuth Client ID &amp; Secret
+              </button>
+
+              {createdOAuthApp && (
+                <div className="space-y-2 rounded-lg border border-emerald-500/30 bg-emerald-50/60 dark:bg-emerald-950/20 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-semibold text-gray-700 dark:text-gray-300">Client ID: </span>
+                      <code className="font-mono text-gray-900 dark:text-white">{createdOAuthApp.client_id}</code>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyText(createdOAuthApp.client_id, 'OAuth Client ID')}
+                      className="rounded px-2 py-1 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-[11px]"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                  {createdOAuthApp.client_secret && (
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-gray-700 dark:text-gray-300">Client Secret: </span>
+                        <code className="font-mono text-gray-900 dark:text-white">{createdOAuthApp.client_secret}</code>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => copyText(createdOAuthApp.client_secret!, 'OAuth Client Secret')}
+                        className="rounded px-2 py-1 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-[11px]"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* What AI Can See Scope Matrix */}
       <div className="rounded-2xl border border-gray-200/80 bg-white p-5 sm:p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -293,7 +493,7 @@ export default function AiConnectorsManager() {
               What Connected AI Can See &amp; Do
             </h3>
             <p className="text-xs text-gray-500">
-              Shown directly on the &ldquo;Authorize AI Connector&rdquo; screen and enforced live on every AI request.
+              Shown directly on the &ldquo;Authorize AI Connector&rdquo; popup when ChatGPT or Claude connects, and enforced live on every query.
             </p>
           </div>
           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-3 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
@@ -423,279 +623,35 @@ export default function AiConnectorsManager() {
         </div>
       </div>
 
-      {/* Platform Setup Endpoints & Guide */}
+      {/* Connected AI Apps & Sessions */}
       <div className="rounded-2xl border border-gray-200/80 bg-white p-5 sm:p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900 space-y-4">
-        <div>
-          <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-purple-500" />
-            Connect ChatGPT, Claude or Gemini
-          </h3>
-          <p className="text-xs text-gray-500">
-            Copy your Remote MCP Connector URL (OAuth 2.1) or OpenAPI Schema URL (API Key).
-          </p>
-        </div>
-
-        {/* Copy URLs */}
-        <div className="grid gap-3 md:grid-cols-2">
-          <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950 p-3.5">
-            <div className="text-[11px] font-semibold uppercase text-gray-500">
-              MCP Connector URL (OAuth 2.1 — Claude / ChatGPT / Gemini)
-            </div>
-            <div className="mt-1.5 flex items-center justify-between gap-2">
-              <code className="text-xs font-mono text-blue-600 dark:text-blue-400 truncate">
-                {mcpUrl}
-              </code>
-              <button
-                type="button"
-                onClick={() => copyText(mcpUrl, 'MCP Connector URL')}
-                className="shrink-0 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-2.5 py-1 text-xs font-medium hover:bg-gray-50 dark:hover:bg-gray-800 flex items-center gap-1"
-              >
-                <Copy className="h-3 w-3" /> Copy
-              </button>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950 p-3.5">
-            <div className="text-[11px] font-semibold uppercase text-gray-500">
-              OpenAPI 3.1 Schema URL (Custom GPT Actions / Gemini API)
-            </div>
-            <div className="mt-1.5 flex items-center justify-between gap-2">
-              <code className="text-xs font-mono text-emerald-600 dark:text-emerald-400 truncate">
-                {openapiUrl}
-              </code>
-              <button
-                type="button"
-                onClick={() => copyText(openapiUrl, 'OpenAPI Schema URL')}
-                className="shrink-0 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-2.5 py-1 text-xs font-medium hover:bg-gray-50 dark:hover:bg-gray-800 flex items-center gap-1"
-              >
-                <Copy className="h-3 w-3" /> Copy
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Platform Switcher */}
-        <div className="flex flex-wrap gap-2 border-b border-gray-200 dark:border-gray-800 pb-3">
-          {(['claude', 'chatgpt', 'gemini'] as const).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setGuideTab(tab)}
-              className={`rounded-xl px-4 py-1.5 text-xs font-semibold capitalize transition-colors ${
-                guideTab === tab
-                  ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
-                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300'
-              }`}
-            >
-              {tab === 'chatgpt' ? 'ChatGPT' : tab === 'claude' ? 'Claude' : 'Gemini'}
-            </button>
-          ))}
-        </div>
-
-        {guideTab === 'claude' && (
-          <div className="rounded-xl bg-gray-50 dark:bg-gray-950/60 border border-gray-200 dark:border-gray-800 p-4 text-xs space-y-2 text-gray-600 dark:text-gray-300">
-            <div className="font-semibold text-gray-900 dark:text-white">
-              Claude Web / Claude Desktop Custom Connector (OAuth 2.1):
-            </div>
-            <ol className="list-decimal pl-5 space-y-1">
-              <li>Open Claude → Settings → Connectors → <strong>Add custom connector</strong>.</li>
-              <li>Paste <code className="font-mono text-blue-600 dark:text-blue-400">{mcpUrl}</code> as the Remote MCP Server URL.</li>
-              <li>Click <strong>Connect</strong> — Tripidio&apos;s &ldquo;Authorize AI Connector&rdquo; popup opens showing your Settings permissions. Sign in once!</li>
-            </ol>
-            <div className="pt-2 font-semibold text-gray-900 dark:text-white">
-              Or Claude Code / Desktop JSON Config (with API Key below):
-            </div>
-            <pre className="overflow-x-auto rounded-lg bg-gray-900 text-gray-100 p-3 text-[11px]">
-{JSON.stringify(
-  {
-    mcpServers: {
-      'tripidio-erp': {
-        type: 'http',
-        url: mcpUrl,
-        headers: { Authorization: 'Bearer YOUR_TRIPIDIO_API_KEY' },
-      },
-    },
-  },
-  null,
-  2
-)}
-            </pre>
-          </div>
-        )}
-
-        {guideTab === 'chatgpt' && (
-          <div className="rounded-xl bg-gray-50 dark:bg-gray-950/60 border border-gray-200 dark:border-gray-800 p-4 text-xs space-y-2 text-gray-600 dark:text-gray-300">
-            <div className="font-semibold text-gray-900 dark:text-white">
-              Option A — ChatGPT Apps / MCP Connector (OAuth 2.1):
-            </div>
-            <ol className="list-decimal pl-5 space-y-1">
-              <li>Open ChatGPT → Settings → Apps &amp; Connectors (Developer / Workspace) → <strong>Create Connector</strong>.</li>
-              <li>Enter MCP Server URL: <code className="font-mono text-blue-600 dark:text-blue-400">{mcpUrl}</code> and leave auth on OAuth.</li>
-              <li>Approve via Tripidio&apos;s &ldquo;Authorize AI Connector&rdquo; popup.</li>
-            </ol>
-            <div className="pt-2 font-semibold text-gray-900 dark:text-white">
-              Option B — Custom GPT Actions (No OAuth required):
-            </div>
-            <ol className="list-decimal pl-5 space-y-1">
-              <li>Create a Custom GPT → Configure → Actions → <strong>Import from URL</strong>.</li>
-              <li>Paste <code className="font-mono text-emerald-600 dark:text-emerald-400">{openapiUrl}</code>.</li>
-              <li>Set Authentication to <strong>API Key → Bearer</strong> and paste a key generated below.</li>
-            </ol>
-          </div>
-        )}
-
-        {guideTab === 'gemini' && (
-          <div className="rounded-xl bg-gray-50 dark:bg-gray-950/60 border border-gray-200 dark:border-gray-800 p-4 text-xs space-y-2 text-gray-600 dark:text-gray-300">
-            <div className="font-semibold text-gray-900 dark:text-white">
-              Gemini Web / Gemini CLI / Antigravity MCP:
-            </div>
-            <ol className="list-decimal pl-5 space-y-1">
-              <li>In Gemini Connected Apps or Gemini CLI (<code className="font-mono">settings.json</code>), add the Remote MCP URL <code className="font-mono text-blue-600 dark:text-blue-400">{mcpUrl}</code>.</li>
-              <li>Sign in with OAuth 2.1, or attach a generated Bearer API Key in the config header.</li>
-              <li>For Vertex AI / Gemini API Agents, import the OpenAPI Schema URL <code className="font-mono text-emerald-600 dark:text-emerald-400">{openapiUrl}</code>.</li>
-            </ol>
-          </div>
-        )}
-      </div>
-
-      {/* API Keys & Active Connections */}
-      <div className="rounded-2xl border border-gray-200/80 bg-white p-5 sm:p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex items-center justify-between">
           <div>
             <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
-              <Key className="h-4 w-4 text-blue-500" />
-              API Keys &amp; Connected AI Sessions
+              <Plug className="h-4 w-4 text-emerald-500" />
+              Connected AI Apps
             </h3>
             <p className="text-xs text-gray-500">
-              View every OAuth connection (ChatGPT / Claude / Gemini) and manual API key. Pause or revoke anytime.
+              Every ChatGPT, Claude, or Gemini session authorized for your ERP. Pause or disconnect anytime.
             </p>
           </div>
           <button
             type="button"
-            onClick={() => setShowKeyForm((prev) => !prev)}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+            onClick={fetchConnectorsData}
+            className="inline-flex items-center gap-1 rounded-lg border border-gray-200 dark:border-gray-800 px-2.5 py-1 text-xs text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800"
           >
-            <Plus className="h-3.5 w-3.5" /> Generate API Key
+            <RefreshCw className="h-3 w-3" /> Refresh
           </button>
         </div>
-
-        {revealedKey && (
-          <div className="rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 p-4 space-y-2">
-            <div className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
-              New Connector API Key Created — Copy it now! For security, it will never be displayed again.
-            </div>
-            <div className="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-gray-950 border border-emerald-200 dark:border-emerald-800 px-3 py-2">
-              <code className="text-xs font-mono text-gray-900 dark:text-white break-all">{revealedKey}</code>
-              <button
-                type="button"
-                onClick={() => copyText(revealedKey, 'API Key')}
-                className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 flex items-center gap-1"
-              >
-                <Copy className="h-3.5 w-3.5" /> Copy Key
-              </button>
-            </div>
-          </div>
-        )}
-
-        {showKeyForm && (
-          <form
-            onSubmit={handleCreateKey}
-            className="rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50/40 dark:bg-blue-950/20 p-4 space-y-3"
-          >
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Connector Label *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newKeyName}
-                  onChange={(e) => setNewKeyName(e.target.value)}
-                  placeholder="e.g. Owner Custom GPT"
-                  className="w-full rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Target AI Platform
-                </label>
-                <select
-                  value={newKeyPlatform}
-                  onChange={(e) => setNewKeyPlatform(e.target.value as any)}
-                  className="w-full rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2 text-xs"
-                >
-                  <option value="CHATGPT">ChatGPT</option>
-                  <option value="CLAUDE">Claude</option>
-                  <option value="GEMINI">Gemini</option>
-                  <option value="CUSTOM">Custom / API</option>
-                </select>
-              </div>
-            </div>
-
-            <label className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={useCustomScopesForKey}
-                onChange={(e) => setUseCustomScopesForKey(e.target.checked)}
-                className="accent-blue-600"
-              />
-              Restrict this key to a narrower subset of modules (default follows global Settings dynamically)
-            </label>
-
-            {useCustomScopesForKey && (
-              <div className="flex flex-wrap gap-2 pt-1">
-                {scopesCatalog.map((s) => {
-                  const selected = customKeyScopes.includes(s.key);
-                  return (
-                    <button
-                      key={s.key}
-                      type="button"
-                      onClick={() =>
-                        setCustomKeyScopes((prev) =>
-                          prev.includes(s.key) ? prev.filter((k) => k !== s.key) : [...prev, s.key]
-                        )
-                      }
-                      className={`rounded-lg px-2.5 py-1 text-[11px] font-medium border ${
-                        selected
-                          ? 'bg-blue-600 text-white border-blue-600'
-                          : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700'
-                      }`}
-                    >
-                      {s.key}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowKeyForm(false)}
-                className="rounded-lg px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={creatingKey}
-                className="rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
-              >
-                {creatingKey ? 'Generating...' : 'Create Key'}
-              </button>
-            </div>
-          </form>
-        )}
 
         <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-800">
           <table className="w-full text-left text-xs">
             <thead className="bg-gray-50 dark:bg-gray-950 uppercase font-semibold text-gray-500">
               <tr>
-                <th className="p-3">Connection</th>
-                <th className="p-3">Type</th>
-                <th className="p-3">Scopes</th>
-                <th className="p-3">Last Activity</th>
+                <th className="p-3">Connected App</th>
+                <th className="p-3">Auth</th>
+                <th className="p-3">Visibility</th>
+                <th className="p-3">Last Used</th>
                 <th className="p-3 text-right">Actions</th>
               </tr>
             </thead>
@@ -704,13 +660,13 @@ export default function AiConnectorsManager() {
                 <tr key={tok.id} className="hover:bg-gray-50/70 dark:hover:bg-gray-800/30">
                   <td className="p-3">
                     <div className="font-semibold text-gray-900 dark:text-white">{tok.name}</div>
-                    <div className="text-[11px] text-gray-500 font-mono">
-                      {tok.tokenPrefix}... {tok.clientOrigin ? `• ${tok.clientOrigin}` : ''}
+                    <div className="text-[11px] text-gray-500">
+                      {tok.clientOrigin || tok.platform}
                     </div>
                   </td>
                   <td className="p-3">
                     <span className="inline-flex items-center rounded-md bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 text-[11px] font-semibold text-blue-700 dark:text-blue-300">
-                      {tok.platform} • {tok.tokenType === 'OAUTH' ? 'OAuth' : 'Key'}
+                      {tok.platform} • {tok.tokenType === 'OAUTH' ? 'OAuth Login' : 'Key'}
                     </span>
                   </td>
                   <td className="p-3 text-gray-600 dark:text-gray-300">
@@ -720,8 +676,8 @@ export default function AiConnectorsManager() {
                   </td>
                   <td className="p-3 text-gray-500">
                     {tok.lastUsedAt
-                      ? `${new Date(tok.lastUsedAt).toLocaleString()} (${tok.lastToolUsed || 'MCP'})`
-                      : 'Never used'}
+                      ? `${new Date(tok.lastUsedAt).toLocaleString()} (${tok.lastToolUsed || 'Connected'})`
+                      : 'Ready'}
                   </td>
                   <td className="p-3 text-right">
                     <div className="inline-flex items-center gap-2">
@@ -740,7 +696,7 @@ export default function AiConnectorsManager() {
                         type="button"
                         onClick={() => handleRevokeToken(tok)}
                         className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                        title="Revoke access"
+                        title="Disconnect"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -751,7 +707,7 @@ export default function AiConnectorsManager() {
               {activeTokens.length === 0 && (
                 <tr>
                   <td colSpan={5} className="p-6 text-center text-gray-500">
-                    No active AI connections yet. Connect ChatGPT, Claude, or Gemini above, or generate an API key.
+                    No AI apps connected yet. Copy the Plugin URL above and sign in from ChatGPT or Claude.
                   </td>
                 </tr>
               )}
@@ -765,15 +721,8 @@ export default function AiConnectorsManager() {
         <div className="flex items-center justify-between">
           <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
             <Activity className="h-4 w-4 text-emerald-500" />
-            Recent AI Connector Activity Log
+            Recent AI Activity Log
           </h3>
-          <button
-            type="button"
-            onClick={fetchConnectorsData}
-            className="inline-flex items-center gap-1 rounded-lg border border-gray-200 dark:border-gray-800 px-2.5 py-1 text-xs text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800"
-          >
-            <RefreshCw className="h-3 w-3" /> Refresh
-          </button>
         </div>
 
         <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-800">
@@ -781,8 +730,8 @@ export default function AiConnectorsManager() {
             <thead className="bg-gray-50 dark:bg-gray-950 uppercase font-semibold text-gray-500">
               <tr>
                 <th className="p-3">Time</th>
-                <th className="p-3">Client</th>
-                <th className="p-3">Tool</th>
+                <th className="p-3">AI App</th>
+                <th className="p-3">Data Viewed</th>
                 <th className="p-3">Status</th>
                 <th className="p-3">Summary</th>
               </tr>
@@ -816,13 +765,137 @@ export default function AiConnectorsManager() {
               {logs.length === 0 && (
                 <tr>
                   <td colSpan={5} className="p-6 text-center text-gray-500">
-                    No AI connector tool calls recorded yet.
+                    No AI connector queries recorded yet.
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* Collapsed Advanced Developer Options (Hidden by default) */}
+      <div className="rounded-2xl border border-gray-200/80 bg-white p-4 sm:p-5 shadow-sm dark:border-gray-800 dark:bg-gray-900">
+        <button
+          type="button"
+          onClick={() => setShowDeveloperSection((v) => !v)}
+          className="flex w-full items-center justify-between text-xs font-semibold text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
+        >
+          <span className="flex items-center gap-2">
+            <Key className="h-3.5 w-3.5" />
+            Advanced / Developer Fallback (Optional Manual Key or OpenAPI for Custom GPT Actions)
+          </span>
+          <ChevronDown className={`h-4 w-4 transition-transform ${showDeveloperSection ? 'rotate-180' : ''}`} />
+        </button>
+
+        {showDeveloperSection && (
+          <div className="mt-4 space-y-4 border-t border-gray-100 dark:border-gray-800 pt-4 text-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 p-3">
+              <div>
+                <div className="font-semibold text-gray-700 dark:text-gray-300">OpenAPI 3.1 Schema URL</div>
+                <code className="font-mono text-emerald-600 dark:text-emerald-400 break-all">{openapiUrl}</code>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText(openapiUrl, 'OpenAPI Schema URL')}
+                className="shrink-0 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-1.5 font-medium"
+              >
+                Copy Schema URL
+              </button>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowKeyForm((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 font-semibold text-white hover:bg-blue-700"
+              >
+                <Plus className="h-3.5 w-3.5" /> Generate Manual Key
+              </button>
+            </div>
+
+            {revealedKey && (
+              <div className="rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 p-3 space-y-2">
+                <div className="font-bold text-emerald-800 dark:text-emerald-300">
+                  Copy this key now — it will not be shown again:
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-gray-950 px-3 py-2 border border-emerald-200 dark:border-emerald-800">
+                  <code className="font-mono break-all">{revealedKey}</code>
+                  <button
+                    type="button"
+                    onClick={() => copyText(revealedKey, 'Key')}
+                    className="shrink-0 rounded bg-emerald-600 px-2.5 py-1 text-white font-semibold"
+                  >
+                    Copy
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {showKeyForm && (
+              <form onSubmit={handleCreateKey} className="rounded-xl border border-gray-200 dark:border-gray-800 p-4 space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    required
+                    value={newKeyName}
+                    onChange={(e) => setNewKeyName(e.target.value)}
+                    placeholder="Label (e.g. Custom GPT Action)"
+                    className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2"
+                  />
+                  <select
+                    value={newKeyPlatform}
+                    onChange={(e) => setNewKeyPlatform(e.target.value as any)}
+                    className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-3 py-2"
+                  >
+                    <option value="CHATGPT">ChatGPT</option>
+                    <option value="CLAUDE">Claude</option>
+                    <option value="GEMINI">Gemini</option>
+                    <option value="CUSTOM">Custom</option>
+                  </select>
+                </div>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={useCustomScopesForKey}
+                    onChange={(e) => setUseCustomScopesForKey(e.target.checked)}
+                  />
+                  Limit this key to specific scopes (default follows Settings)
+                </label>
+                {useCustomScopesForKey && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {scopesCatalog.map((s) => (
+                      <button
+                        key={s.key}
+                        type="button"
+                        onClick={() =>
+                          setCustomKeyScopes((prev) =>
+                            prev.includes(s.key) ? prev.filter((k) => k !== s.key) : [...prev, s.key]
+                          )
+                        }
+                        className={`rounded-lg px-2 py-1 border ${
+                          customKeyScopes.includes(s.key)
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'border-gray-200 dark:border-gray-700'
+                        }`}
+                      >
+                        {s.key}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setShowKeyForm(false)} className="px-3 py-1.5 rounded-lg">
+                    Cancel
+                  </button>
+                  <button type="submit" disabled={creatingKey} className="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white font-semibold">
+                    {creatingKey ? 'Generating...' : 'Create Key'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

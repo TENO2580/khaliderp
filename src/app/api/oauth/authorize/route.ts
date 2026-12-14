@@ -7,7 +7,7 @@ import {
   getOrCreateConnectorPolicy,
   sha256Hex,
 } from '@/lib/ai-connector/auth';
-import { resolveOAuthClient } from '@/lib/ai-connector/oauth';
+import { isAllowedRedirectForClient, resolveOAuthClient } from '@/lib/ai-connector/oauth';
 import {
   AI_CONNECTOR_SCOPES,
   detectConnectorClientInfo,
@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
   const redirectUri = url.searchParams.get('redirect_uri') || '';
 
   const client = await resolveOAuthClient(clientId, redirectUri);
-  if (!client || !redirectUri || !client.redirectUris.includes(redirectUri)) {
+  if (!client || !isAllowedRedirectForClient(client, redirectUri)) {
     return NextResponse.json(
       {
         valid: false,
@@ -78,7 +78,7 @@ export async function POST(req: NextRequest) {
     } = body;
 
     const client = await resolveOAuthClient(String(clientId || ''), String(redirectUri || ''));
-    if (!client || !redirectUri || !client.redirectUris.includes(String(redirectUri))) {
+    if (!client || !isAllowedRedirectForClient(client, String(redirectUri || ''))) {
       return NextResponse.json(
         { message: 'Invalid client_id or redirect_uri.' },
         { status: 400 }

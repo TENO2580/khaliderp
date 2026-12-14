@@ -7,6 +7,7 @@ import {
   getOrCreateConnectorPolicy,
   sha256Hex,
 } from '@/lib/ai-connector/auth';
+import { createPresetOAuthApp } from '@/lib/ai-connector/oauth';
 import {
   AI_CONNECTOR_SCOPES,
   VALID_SCOPE_KEYS,
@@ -142,6 +143,32 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
+
+    if (body?.type === 'OAUTH_CLIENT') {
+      const appName =
+        typeof body.name === 'string' && body.name.trim()
+          ? body.name.trim().slice(0, 80)
+          : 'ChatGPT & Claude Plugin App';
+      const oauthApp = await createPresetOAuthApp(appName);
+      await prisma.auditLog.create({
+        data: {
+          userId: user.id,
+          action: 'CREATE_AI_OAUTH_APP',
+          entity: 'OAuthClient',
+          entityId: oauthApp.client_id,
+          newData: {
+            clientName: oauthApp.client_name,
+            redirectUris: oauthApp.redirect_uris,
+          },
+        },
+      });
+      return jsonResponse(
+        { oauthApp },
+        201,
+        'OAuth Plugin App credentials generated!'
+      );
+    }
+
     const name = typeof body.name === 'string' && body.name.trim()
       ? body.name.trim().slice(0, 80)
       : 'AI Assistant Key';

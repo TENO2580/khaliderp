@@ -10,7 +10,7 @@ import {
   type VerifiedConnectorContext,
 } from '@/lib/ai-connector/auth';
 import { handleMcpJsonRpc } from '@/lib/ai-connector/mcp-server';
-import { isSafeRedirectUri, registerDynamicClient } from '@/lib/ai-connector/oauth';
+import { createPresetOAuthApp, isAllowedRedirectForClient, isSafeRedirectUri, registerDynamicClient } from '@/lib/ai-connector/oauth';
 import {
   detectConnectorClientInfo,
   resolveEffectiveScopes,
@@ -107,6 +107,18 @@ describe('Tripidio AI Connectors (Scopes, MCP, OAuth 2.1, OpenAPI)', () => {
     expect(isSafeRedirectUri('http://localhost:8765/callback')).toBe(true);
     expect(isSafeRedirectUri('http://evil-example.com/callback')).toBe(false);
     expect(isSafeRedirectUri('javascript:alert(1)')).toBe(false);
+
+    const presetClient = {
+      clientId: 'trp_preset',
+      clientSecretHash: 'hash',
+      clientName: 'ChatGPT Plugin',
+      redirectUris: ['https://chatgpt.com/connector_platform_oauth_redirect'],
+      grantTypes: ['authorization_code', 'refresh_token'],
+      tokenEndpointAuthMethod: 'client_secret_post',
+    };
+    expect(isAllowedRedirectForClient(presetClient, 'https://chatgpt.com/connector_platform_oauth_redirect')).toBe(true);
+    expect(isAllowedRedirectForClient(presetClient, 'https://chatgpt.com/connector/oauth/xyz123')).toBe(true);
+    expect(isAllowedRedirectForClient(presetClient, 'https://evil.com/steal')).toBe(false);
   });
 
   it('MCP initialize and tools/list expose only permitted tools and mask costs when pricing:costs is disabled', async () => {
@@ -274,5 +286,13 @@ describe('Tripidio AI Connectors (Scopes, MCP, OAuth 2.1, OpenAPI)', () => {
     expect(spec.openapi).toBe('3.1.0');
     expect(spec.servers[0].url).toBe('https://khaliderp.vercel.app');
     expect(Object.keys(spec.paths).length).toBeGreaterThan(0);
+
+    // Pre-registered OAuth App credentials work for ChatGPT & Claude Advanced OAuth fields
+    const presetApp = await createPresetOAuthApp(`${RUN_TAG}_Preset`);
+    createdClientIds.push(presetApp.client_id);
+    expect(presetApp.client_id).toMatch(/^trp_cli_/);
+    expect(presetApp.client_secret).toMatch(/^trp_sec_/);
+    expect(presetApp.redirect_uris).toContain('https://chatgpt.com/connector_platform_oauth_redirect');
+    expect(presetApp.redirect_uris).toContain('https://claude.ai/api/mcp/auth_callback');
   }, 30000);
 });

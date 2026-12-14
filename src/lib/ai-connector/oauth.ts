@@ -20,6 +20,29 @@ export function isSafeRedirectUri(rawUri: string): boolean {
   }
 }
 
+export function isAllowedRedirectForClient(
+  client: ResolvedOAuthClient,
+  redirectUri: string
+): boolean {
+  if (!redirectUri || !isSafeRedirectUri(redirectUri)) return false;
+  if (client.redirectUris.includes(redirectUri)) return true;
+
+  // Support ChatGPT dynamic per-connection callback URLs when platform callback is registered
+  if (
+    redirectUri.startsWith('https://chatgpt.com/connector/oauth/') &&
+    client.redirectUris.includes('https://chatgpt.com/connector_platform_oauth_redirect')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export const DEFAULT_PLUGIN_REDIRECT_URIS = [
+  'https://chatgpt.com/connector_platform_oauth_redirect',
+  'https://claude.ai/api/mcp/auth_callback',
+  'https://gemini.google.com/oauth2/callback',
+];
+
 export interface ResolvedOAuthClient {
   clientId: string;
   clientSecretHash: string | null;
@@ -136,4 +159,13 @@ export async function registerDynamicClient(body: any) {
     response_types: ['code'],
     token_endpoint_auth_method: created.tokenEndpointAuthMethod,
   };
+}
+
+export async function createPresetOAuthApp(clientName = 'ChatGPT / Claude App Connector') {
+  return registerDynamicClient({
+    client_name: clientName,
+    redirect_uris: DEFAULT_PLUGIN_REDIRECT_URIS,
+    token_endpoint_auth_method: 'client_secret_post',
+    grant_types: ['authorization_code', 'refresh_token'],
+  });
 }
