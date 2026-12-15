@@ -120,6 +120,12 @@ export const NAV_ITEMS: NavItem[] = [
     permission: 'settings:read',
   },
   {
+    title: 'Notifications',
+    href: '/dashboard/notifications',
+    icon: Bell,
+    permission: 'dashboard:read',
+  },
+  {
     title: 'Settings',
     href: '/dashboard/settings',
     icon: Settings,

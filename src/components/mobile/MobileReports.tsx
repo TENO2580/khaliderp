@@ -414,11 +414,10 @@ export default function MobileReports() {
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
-              className={`flex items-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-sm font-semibold transition-all ${
-                isActive 
-                  ? 'bg-gray-900 text-white shadow-md dark:bg-white dark:text-gray-900' 
+              className={`flex items-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-sm font-semibold transition-all ${isActive
+                  ? 'bg-gray-900 text-white shadow-md dark:bg-white dark:text-gray-900'
                   : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200 dark:bg-gray-900 dark:border-gray-800 dark:text-gray-400'
-              }`}
+                }`}
             >
               <Icon className="h-4 w-4" />
               {tab.name}

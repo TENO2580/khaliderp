@@ -7,6 +7,7 @@ import { SearchableSelect } from '@/components/shared/SearchableSelect';
 import { formatCurrency, formatDate, cn } from '@/lib/utils';
 import { Plus, FileText, CheckCircle2, DollarSign, X, Upload, History, FileSpreadsheet, Printer, Download, Table, LayoutGrid, Lock, Unlock, Loader2, Package } from 'lucide-react';
 import api from '@/lib/api';
+import { computeSalesOrderTotals, resolveHydratedUnitPrice, round2, round4 } from '@/lib/sales-pricing';
 import { toast } from 'sonner';
 import useSWR from 'swr';
 import { useSearchParams } from 'next/navigation';
@@ -69,10 +70,15 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
     productionCost: '',
     sellingCost: '',
     margin: '',
+    discount: 0,
+    gstRate: 0,
+    transportCharge: 0,
     totalAmount: 0,
     status: 'PENDING',
     outstanding: 0,
     creditNotes: '',
+    stockVersion: undefined as number | undefined,
+    updatedAt: '',
   });
 
   const { data: salesRes, mutate: mutateSales, isLoading: isSalesLoading } = useSWR(
@@ -196,23 +202,38 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
     }
   }, [items, batches, isEdit, products]);
 
-  // Auto-calculate Totals and Margins based on Unit inputs
-  // Auto-calculate Totals and Margins based on Unit inputs
+  // Auto-calculate Totals and Margins based on Unit inputs (supports single & multi-item + discount + GST)
   useEffect(() => {
     if (!items || items.length === 0) return;
-    const qty = Number(items[0]?.quantity) || 0;
+    const qty = items.reduce((sum: number, it: any) => sum + (Number(it?.quantity) || 0), 0);
     const unitSellingPrice = Number(items[0]?.unitPrice) || 0;
     const prodCostPerUnit = Number(editFormData.productionCostPerUnit) || 0;
     const weightPerUnit = Number(editFormData.weightPerUnit) || 0;
-    
-    const totalWeightKg = qty * weightPerUnit;
-    const totalSellingCost = qty * unitSellingPrice;
+
+    const totalWeightKg = items.reduce(
+      (sum: number, it: any) =>
+        sum + (Number(it?.quantity) || 0) * (Number(it?.weightPerUnit ?? weightPerUnit) || 0),
+      0
+    );
+
+    const computedTotals = computeSalesOrderTotals({
+      items: items.map((it: any) => ({
+        quantity: Number(it?.quantity) || 0,
+        unitPrice: Number(it?.unitPrice) || 0,
+        discount: Number(it?.discount || 0),
+        gstRate: Number(it?.gstRate ?? editFormData.gstRate ?? 0),
+      })),
+      discount: Number(editFormData.discount || 0),
+      transportCharge: Number(editFormData.transportCharge || 0),
+    });
+
+    const totalSellingCost = computedTotals.totalAmount;
     const totalProdCost = qty * prodCostPerUnit;
-    
-    setEditFormData(prev => {
+
+    setEditFormData((prev) => {
       let marginStr = '';
       let profitAmt = 0;
-      
+
       if (totalSellingCost > 0 || totalProdCost > 0) {
         profitAmt = totalSellingCost - totalProdCost;
         const marginPct = totalSellingCost > 0 ? ((profitAmt / totalSellingCost) * 100).toFixed(2) : '0';
@@ -223,25 +244,25 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
       const prevTotalAmt = Number(prev.totalAmount) || 0;
 
       if (
-        prevTotalAmt !== totalSellingCost || 
+        prevTotalAmt !== totalSellingCost ||
         prev.margin !== marginStr ||
         prevTotalWeight !== totalWeightKg ||
         prev.productionCost !== totalProdCost.toFixed(2) ||
         prev.sellingCost !== unitSellingPrice.toFixed(2)
       ) {
         return {
-          ...prev, 
+          ...prev,
           totalAmount: totalSellingCost,
           sellingCost: unitSellingPrice.toFixed(2),
           productionCost: totalProdCost.toFixed(2),
-          profitAmt: profitAmt,
-          totalWeightKg: totalWeightKg,
-          margin: marginStr
+          profitAmt,
+          totalWeightKg,
+          margin: marginStr,
         };
       }
       return prev;
     });
-  }, [items, editFormData.productionCostPerUnit, editFormData.weightPerUnit]);
+  }, [items, editFormData.productionCostPerUnit, editFormData.weightPerUnit, editFormData.discount, editFormData.gstRate, editFormData.transportCharge]);
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -251,7 +272,7 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
       toast.error('Please select a customer');
       return;
     }
-    
+
     if (editFormData.deliveryDate && editFormData.orderDate) {
       if (new Date(editFormData.deliveryDate) < new Date(editFormData.orderDate)) {
         toast.error('Delivery date cannot be earlier than order date');
@@ -260,13 +281,21 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
     }
     setIsSubmitting(true);
     try {
-      if (isEdit) {
-        const calcOutstanding = paymentMethod === 'CREDIT' 
-          ? Math.max(0, editFormData.totalAmount - (paidAmount === '' ? 0 : Number(paidAmount)))
+      const calcOutstanding =
+        paymentMethod === 'CREDIT'
+          ? round2(Math.max(0, editFormData.totalAmount - (paidAmount === '' ? 0 : Number(paidAmount))))
           : 0;
-        const finalPaid = paymentMethod === 'CREDIT' 
-          ? (paidAmount === '' ? 0 : Number(paidAmount)) 
-          : editFormData.totalAmount;
+      const finalPaid =
+        paymentMethod === 'CREDIT'
+          ? round2(paidAmount === '' ? 0 : Number(paidAmount))
+          : round2(editFormData.totalAmount);
+
+      const primaryUnitPrice = Number(items[0]?.unitPrice) || 0;
+      const totalQtyUnits = items.reduce((s: number, it: any) => s + (Number(it.quantity) || 0), 0);
+
+      if (isEdit) {
+        const distinctProds = [...new Set(items.map((it: any) => it.productId).filter(Boolean))];
+        const isMultiItemEdit = items.length > 1 || distinctProds.length > 1;
         await api.put(`/sales/${editId}`, {
           paymentMethod,
           paidAmount: finalPaid,
@@ -274,50 +303,60 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
           deliveryDate: editFormData.deliveryDate,
           status: editFormData.status,
           totalAmount: editFormData.totalAmount,
+          discount: Number(editFormData.discount || 0),
+          gstRate: Number(editFormData.gstRate || 0),
+          transportCharge: Number(editFormData.transportCharge || 0),
           outstanding: calcOutstanding,
           creditAmount: calcOutstanding,
-          quantity: Number(items[0].quantity) || 0,
-          weightPerUnit: Number(editFormData.weightPerUnit) || 0,
+          quantity: totalQtyUnits,
+          weightPerUnit: Number(editFormData.weightPerUnit) || 1,
           returnedQty: Number(editFormData.returnedQty) || 0,
+          ...(editFormData.stockVersion !== undefined ? { expectedStockVersion: editFormData.stockVersion } : {}),
+          ...(editFormData.updatedAt ? { expectedUpdatedAt: editFormData.updatedAt } : {}),
+          ...(isMultiItemEdit
+            ? {
+                items: items.map((it: any) => ({
+                  ...(it.id ? { id: it.id } : {}),
+                  productId: it.productId,
+                  quantity: Number(it.quantity) || 0,
+                  weightPerUnit: Number(it.weightPerUnit ?? editFormData.weightPerUnit) || 1,
+                  unitPrice: Number(it.unitPrice) || 0,
+                  discount: Number(it.discount || 0),
+                  gstRate: Number(it.gstRate ?? editFormData.gstRate ?? 0),
+                })),
+              }
+            : { unitPrice: primaryUnitPrice }),
           notes: {
             productId: editFormData.productId,
             type: editFormData.type,
             weightPerUnit: editFormData.weightPerUnit,
-            quantityUnits: Number(items[0].quantity) || 0,
+            quantityUnits: totalQtyUnits,
             returnedQty: Number(editFormData.returnedQty) || 0,
             totalWeightKg: editFormData.totalWeightKg,
             productionCostPerUnit: editFormData.productionCostPerUnit,
             productionCost: editFormData.productionCost,
-            unitSellingPrice: items[0].unitPrice,
-            sellingCost: editFormData.sellingCost,
+            unitSellingPrice: String(primaryUnitPrice),
+            sellingCost: primaryUnitPrice.toFixed(2),
             profitAmt: editFormData.profitAmt,
             margin: editFormData.margin,
             mrp: editFormData.mrp,
             regionalPrice: editFormData.regionalPrice,
             batchUsed: editFormData.batchUsed,
             creditNotes: calcOutstanding > 0 ? String(calcOutstanding) : '0',
-          }
+          },
         });
         toast.success('Sales order updated successfully!');
       } else {
-        // Send items WITHOUT batchId — let the backend handle FIFO
-        // allocation with fresh database data to avoid stale cache issues
         const itemsToSend = items.map((item: any) => ({
           ...item,
-          batchId: undefined, // Backend will allocate via FIFO
+          batchId: undefined,
         }));
-
-        const calcOutstanding = paymentMethod === 'CREDIT' 
-          ? Math.max(0, editFormData.totalAmount - (paidAmount === '' ? 0 : Number(paidAmount)))
-          : 0;
-        const finalPaid = paymentMethod === 'CREDIT' 
-          ? (paidAmount === '' ? 0 : Number(paidAmount)) 
-          : editFormData.totalAmount;
 
         await api.post('/sales', {
           customerId,
           paymentMethod,
           paidAmount: finalPaid,
+          discount: Number(editFormData.discount || 0),
           outstanding: calcOutstanding,
           creditAmount: calcOutstanding,
           items: itemsToSend,
@@ -328,19 +367,19 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
             productId: editFormData.productId,
             type: editFormData.type,
             weightPerUnit: editFormData.weightPerUnit,
-            quantityUnits: Number(items[0]?.quantity) || 0,
+            quantityUnits: totalQtyUnits,
             totalWeightKg: editFormData.totalWeightKg,
             productionCostPerUnit: editFormData.productionCostPerUnit,
             productionCost: editFormData.productionCost,
-            unitSellingPrice: items[0].unitPrice,
-            sellingCost: editFormData.sellingCost,
+            unitSellingPrice: String(primaryUnitPrice),
+            sellingCost: primaryUnitPrice.toFixed(2),
             profitAmt: editFormData.profitAmt,
             margin: editFormData.margin,
             mrp: editFormData.mrp,
             regionalPrice: editFormData.regionalPrice,
             batchUsed: editFormData.batchUsed,
             creditNotes: calcOutstanding > 0 ? String(calcOutstanding) : '0',
-          }
+          },
         });
         toast.success('Sales order created successfully!');
       }
@@ -391,48 +430,96 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
     if (!order) return;
     try {
       const data = parseNotes(order.notes);
-      
-      const parsedQty = order.items && order.items.length > 0
-        ? order.items.reduce((sum: number, i: any) => sum + (Number(i.quantity) || 0), 0)
-        : Number(data.quantity || data.quantityUnits || order.quantity || 0);
+      const orderItems = Array.isArray(order.items) ? order.items : [];
+      const distinctProds = [...new Set(orderItems.map((i: any) => i.productId).filter(Boolean))];
 
-      const parsedPrice = order.items?.[0]?.unitPrice !== undefined
-        ? Number(order.items[0].unitPrice)
-        : Number(data.sellingCost || data.unitSellingPrice || 0);
+      const parsedQty =
+        orderItems.length > 0
+          ? orderItems.reduce((sum: number, i: any) => sum + (Number(i.quantity) || 0), 0)
+          : Number(data.quantity || data.quantityUnits || order.quantity || 0);
+
+      const parsedPrice = resolveHydratedUnitPrice({
+        orderTotalAmount: order.totalAmount,
+        orderSubtotal: order.subtotal,
+        orderDiscount: order.discount,
+        orderTotalGst: order.totalGst,
+        orderTransportCharge: order.transportCharge,
+        items: orderItems,
+        notes: data,
+        itemIndex: 0,
+      });
+
+      const hydratedItems =
+        distinctProds.length > 1
+          ? orderItems.map((it: any, idx: number) => ({
+              id: it.id,
+              productId: it.productId,
+              quantity: Number(it.quantity) || 0,
+              weightPerUnit: Number(it.weightPerUnit) || 1,
+              unitPrice: resolveHydratedUnitPrice({
+                orderTotalAmount: order.totalAmount,
+                orderSubtotal: order.subtotal,
+                orderDiscount: order.discount,
+                orderTotalGst: order.totalGst,
+                orderTransportCharge: order.transportCharge,
+                items: orderItems,
+                notes: data,
+                itemIndex: idx,
+              }),
+              discount: Number(it.discount || 0),
+              gstRate: Number(it.gstRate || 0),
+            }))
+          : [
+              {
+                ...(orderItems.length === 1 && orderItems[0]?.id ? { id: orderItems[0].id } : {}),
+                productId: String(data.productId || orderItems?.[0]?.productId || ''),
+                quantity: parsedQty || '',
+                weightPerUnit: Number(orderItems?.[0]?.weightPerUnit ?? data.weightPerUnit) || 1,
+                unitPrice: parsedPrice,
+                discount: Number(orderItems?.[0]?.discount || 0),
+                gstRate: Number(orderItems?.[0]?.gstRate || 0),
+              },
+            ];
 
       setEditFormData({
         batchUsed: String(data.batchUsed || order.fifoBatches || ''),
         orderDate: safeDateStr(order.orderDate),
         deliveryDate: safeDateStr(order.deliveryDate),
         type: String(data.type || ''),
-        productId: String(data.productId || order.items?.[0]?.productId || ''),
-        weightPerUnit: Number(order.items?.[0]?.weightPerUnit ?? data.weightPerUnit) || 0,
-        totalWeightKg: Number(order.items?.[0]?.totalWeightKg ?? data.totalWeightKg) || 0,
-        returnedQty: Number(order.items?.[0]?.returnedQty ?? data.returnedQty) || 0,
+        productId: String(data.productId || orderItems?.[0]?.productId || ''),
+        weightPerUnit: Number(orderItems?.[0]?.weightPerUnit ?? data.weightPerUnit) || 1,
+        totalWeightKg: Number(
+          orderItems.reduce((s: number, it: any) => s + (Number(it.totalWeightKg) || 0), 0) || data.totalWeightKg || 0
+        ),
+        returnedQty: Number(
+          orderItems.reduce((s: number, it: any) => s + (Number(it.returnedQty) || 0), 0) || data.returnedQty || 0
+        ),
         productionCostPerUnit: Number(data.productionCostPerUnit) || 0,
         profitAmt: Number(data.profitAmt) || 0,
         mrp: Number(data.mrp) || 0,
         regionalPrice: Number(data.regionalPrice) || 0,
         productionCost: String(data.productionCost || ''),
-        sellingCost: String(data.sellingCost || (parsedPrice ? String(parsedPrice) : '')),
+        sellingCost: String(parsedPrice.toFixed(2)),
         margin: String(data.margin || ''),
+        discount: Number(order.discount || 0),
+        gstRate: Number(orderItems?.[0]?.gstRate || 0),
+        transportCharge: Number(order.transportCharge || 0),
         totalAmount: Number(order.totalAmount) || 0,
         status: String(order.status || 'PENDING'),
         outstanding: Number(order.outstanding) || 0,
-        creditNotes: String(data.creditNotes !== undefined && data.creditNotes !== null && data.creditNotes !== '' ? data.creditNotes : (order.outstanding ?? '')),
+        creditNotes: String(
+          data.creditNotes !== undefined && data.creditNotes !== null && data.creditNotes !== ''
+            ? data.creditNotes
+            : order.outstanding ?? ''
+        ),
+        stockVersion: order.stockVersion !== undefined ? Number(order.stockVersion) : undefined,
+        updatedAt: order.updatedAt ? String(order.updatedAt) : '',
       });
-      
+
       setCustomerId(order.customerId || '');
       setPaymentMethod(order.paymentMethod || 'CREDIT');
       setPaidAmount(order.paidAmount !== undefined && order.paidAmount !== null ? order.paidAmount : '');
-      setItems([
-        {
-          productId: String(data.productId || order.items?.[0]?.productId || ''),
-          quantity: parsedQty || '',
-          unitPrice: parsedPrice || 0,
-          gstRate: 0,
-        }
-      ]);
+      setItems(hydratedItems);
       setEditId(order.id);
       setIsEdit(true);
       setIsCreateOpen(true);
@@ -470,14 +557,29 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
         if (!order) continue;
 
         const existingNotes = parseNotes(order.notes);
-        let updateBody: any = {};
+        const updateBody: any = {
+          ...(order.stockVersion !== undefined ? { expectedStockVersion: Number(order.stockVersion) } : {}),
+          ...(order.updatedAt ? { expectedUpdatedAt: String(order.updatedAt) } : {}),
+        };
         const newNotes = { ...existingNotes };
         let hasNotesChange = false;
+        const orderUnitsQty =
+          order.items?.reduce((sum: number, i: any) => sum + (Number(i.quantity) || 0), 0) ||
+          Number(existingNotes.quantityUnits || existingNotes.quantity || 0);
+        const currentUnitSelling = resolveHydratedUnitPrice({
+          orderTotalAmount: order.totalAmount,
+          orderSubtotal: order.subtotal,
+          orderDiscount: order.discount,
+          orderTotalGst: order.totalGst,
+          orderTransportCharge: order.transportCharge,
+          items: order.items,
+          notes: existingNotes,
+        });
 
         for (const [key, value] of Object.entries(fields)) {
           if (key === 'creditNotes' || key === 'outstanding') {
             const creditVal = value === '' ? 0 : Number(value);
-            const numCredit = isNaN(creditVal) ? 0 : Math.max(0, creditVal);
+            const numCredit = isNaN(creditVal) ? 0 : Math.max(0, round2(creditVal));
             updateBody.outstanding = numCredit;
             updateBody.creditAmount = numCredit;
             newNotes.creditNotes = numCredit > 0 ? String(numCredit) : '0';
@@ -493,47 +595,66 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
           } else if (key === 'quantity') {
             const newQty = Number(value) || 0;
             updateBody.quantity = newQty;
-            
-            const weightPerUnit = Number(existingNotes.weightPerUnit) || 1;
-            const prodCost = Number(existingNotes.productionCost) || 0;
-            const unitSelling = Number(existingNotes.sellingCost) || (order.items?.[0]?.unitPrice || 0);
-
-            const totalWeightKg = newQty * weightPerUnit;
-            const totalProdCost = totalWeightKg * prodCost;
-            const totalSellingCost = totalWeightKg * unitSelling;
-            
-            newNotes.totalWeightKg = totalWeightKg;
-            newNotes.productionCost = prodCost.toFixed(2);
-            newNotes.sellingCost = unitSelling.toFixed(2);
-            updateBody.totalAmount = totalSellingCost;
-            hasNotesChange = true;
+          } else if (key === 'subtotal') {
+            const newSubtotal = Number(value) || 0;
+            const qtyForSubtotal = Number(updateBody.quantity ?? orderUnitsQty) || 0;
+            const derivedUnitPrice = qtyForSubtotal > 0 ? round4(newSubtotal / qtyForSubtotal) : 0;
+            updateBody.unitPrice = derivedUnitPrice;
           }
         }
 
-        if (updateBody.outstanding !== undefined) {
-          const finalTotal = updateBody.totalAmount !== undefined 
-            ? updateBody.totalAmount 
-            : Number(order.totalAmount || 0);
-          updateBody.paidAmount = Math.max(0, finalTotal - updateBody.outstanding);
-        }
-
         if (fields.sellingCost !== undefined) {
-          const newSellingCost = Number(fields.sellingCost) || 0;
-          const qtyKg = Number(newNotes.totalWeightKg || existingNotes.totalWeightKg || order.items?.[0]?.quantity || 0);
-          const totalSellingCost = qtyKg > 0 ? (qtyKg * newSellingCost) : newSellingCost;
-          newNotes.sellingCost = newSellingCost.toFixed(2);
-          updateBody.totalAmount = totalSellingCost;
+          updateBody.unitPrice = Number(fields.sellingCost) || 0;
+        } else if (fields.quantity !== undefined && updateBody.unitPrice === undefined) {
+          updateBody.unitPrice = currentUnitSelling;
+        }
+
+        const effectiveInlineQty = Number(updateBody.quantity ?? orderUnitsQty) || 0;
+        const effectiveInlineUnitPrice =
+          updateBody.unitPrice !== undefined ? Number(updateBody.unitPrice) : currentUnitSelling;
+
+        if (updateBody.unitPrice !== undefined || updateBody.quantity !== undefined) {
+          const weightPerUnit = Number(order.items?.[0]?.weightPerUnit ?? existingNotes.weightPerUnit) || 1;
+          const inlineTotals = computeSalesOrderTotals({
+            items: [
+              {
+                quantity: effectiveInlineQty,
+                unitPrice: effectiveInlineUnitPrice,
+                discount: Number(order.items?.[0]?.discount || 0),
+                gstRate: Number(order.items?.[0]?.gstRate || 0),
+              },
+            ],
+            discount: Number(order.discount || 0),
+            transportCharge: Number(order.transportCharge || 0),
+          });
+
+          const totalWeightKg = round4(effectiveInlineQty * weightPerUnit);
+          const unitProdCost =
+            Number(existingNotes.productionCostPerUnit) ||
+            (orderUnitsQty > 0 && Number(existingNotes.productionCost) > 0
+              ? round4(Number(existingNotes.productionCost) / orderUnitsQty)
+              : 0);
+          const totalProdCost = round2(effectiveInlineQty * unitProdCost);
+          const profitAmt = round2(inlineTotals.totalAmount - totalProdCost);
+          const marginPct =
+            inlineTotals.totalAmount > 0 ? ((profitAmt / inlineTotals.totalAmount) * 100).toFixed(2) : '0';
+
+          newNotes.quantityUnits = effectiveInlineQty;
+          newNotes.totalWeightKg = totalWeightKg;
+          newNotes.productionCostPerUnit = unitProdCost;
+          newNotes.productionCost = totalProdCost.toFixed(2);
+          newNotes.unitSellingPrice = String(effectiveInlineUnitPrice);
+          newNotes.sellingCost = effectiveInlineUnitPrice.toFixed(2);
+          newNotes.profitAmt = profitAmt;
+          newNotes.margin = `${marginPct}% (\u20B9${profitAmt.toFixed(2)})`;
+          updateBody.totalAmount = inlineTotals.totalAmount;
           hasNotesChange = true;
         }
 
-        // Auto-calc margin from the final values
-        const prodCost = Number(newNotes.productionCost || existingNotes.productionCost) || 0;
-        const sellCost = Number(newNotes.sellingCost || existingNotes.sellingCost) || 0;
-        if (prodCost > 0 || sellCost > 0) {
-          const marginAmt = sellCost - prodCost;
-          const marginPct = sellCost > 0 ? ((marginAmt / sellCost) * 100).toFixed(2) : '0';
-          newNotes.margin = `${marginPct}% (\u20B9${marginAmt.toFixed(2)})`;
-          hasNotesChange = true;
+        if (updateBody.outstanding !== undefined) {
+          const finalTotal =
+            updateBody.totalAmount !== undefined ? Number(updateBody.totalAmount) : Number(order.totalAmount || 0);
+          updateBody.paidAmount = round2(Math.max(0, finalTotal - updateBody.outstanding));
         }
 
         if (hasNotesChange) {
@@ -546,7 +667,8 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
       toast.success(`${Object.keys(grouped).length} order(s) updated successfully!`);
       fetchData();
     } catch (err: any) {
-      toast.error(err.message || 'Failed to save changes');
+      const detail = err.response?.data?.errors?.detail || err.response?.data?.message || err.message || 'Failed to save changes';
+      toast.error(detail);
     }
   };
 
@@ -614,7 +736,20 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
       inputType: 'number',
       cell: (o) => {
         const data = parseNotes(o.notes);
-        return <span className="text-sm text-gray-900 dark:text-gray-100">{data.sellingCost ? formatCurrency(Number(data.sellingCost)) : (o.items?.[0]?.unitPrice ? formatCurrency(o.items[0].unitPrice) : '-')}</span>;
+        const resolvedPrice = resolveHydratedUnitPrice({
+          orderTotalAmount: o.totalAmount,
+          orderSubtotal: o.subtotal,
+          orderDiscount: o.discount,
+          orderTotalGst: o.totalGst,
+          orderTransportCharge: o.transportCharge,
+          items: o.items,
+          notes: data,
+        });
+        return (
+          <span className="text-sm text-gray-900 dark:text-gray-100">
+            {resolvedPrice > 0 ? formatCurrency(resolvedPrice) : '-'}
+          </span>
+        );
       },
     },
     {
@@ -800,10 +935,15 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
               productionCost: '',
               sellingCost: '',
               margin: '',
+              discount: 0,
+              gstRate: 0,
+              transportCharge: 0,
               totalAmount: 0,
               status: 'PENDING',
               outstanding: 0,
               creditNotes: '',
+              stockVersion: undefined,
+              updatedAt: '',
             });
             setIsCreateOpen(true);
           }}
@@ -847,10 +987,15 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
                 productionCost: '',
                 sellingCost: '',
                 margin: '',
+                discount: 0,
+                gstRate: 0,
+                transportCharge: 0,
                 totalAmount: 0,
                 status: 'PENDING',
                 outstanding: 0,
                 creditNotes: '',
+                stockVersion: undefined,
+                updatedAt: '',
               });
               setIsCreateOpen(true);
             }}
@@ -1109,12 +1254,14 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
                         setEditFormData({
                           ...editFormData,
                           productId: val,
-                          weightPerUnit: selectedProduct.weightKg || 0,
+                          weightPerUnit: selectedProduct.weightKg || 1,
                           productionCostPerUnit: prodCostPerUnit,
                           mrp: selectedProduct.mrp || 0,
                           regionalPrice: selectedProduct.regionalPrice || 0,
                         });
-                        newItems[0].unitPrice = selectedProduct.mrp || 0;
+                        if (!isEdit || !newItems[0].unitPrice) {
+                          newItems[0].unitPrice = selectedProduct.sellingPrice || selectedProduct.mrp || 0;
+                        }
                         setItems(newItems);
                       }
                     }}
@@ -1210,6 +1357,71 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
                   />
                 </div>
 
+                {isEdit && items.length > 1 && (
+                  <div className="space-y-2 rounded-xl border border-gray-200 dark:border-gray-700 p-3 bg-white dark:bg-gray-900">
+                    <div className="text-xs font-semibold text-gray-700 dark:text-gray-300">Order Line Items ({items.length})</div>
+                    {items.map((lineItem: any, idx: number) => {
+                      const prodMatch = products.find((p: any) => p.id === lineItem.productId);
+                      return (
+                        <div key={lineItem.id || idx} className="grid grid-cols-12 gap-2 items-center text-xs">
+                          <div className="col-span-5 font-medium truncate text-gray-800 dark:text-gray-200">
+                            {prodMatch?.name || `Item #${idx + 1}`}
+                          </div>
+                          <div className="col-span-3">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              aria-label={`Item ${idx + 1} quantity`}
+                              value={lineItem.quantity ?? ''}
+                              onChange={(e) => {
+                                if (e.target.value !== '' && !/^\d*\.?\d*$/.test(e.target.value)) return;
+                                const next = [...items];
+                                next[idx] = { ...next[idx], quantity: e.target.value === '' ? '' : Number(e.target.value) };
+                                setItems(next);
+                              }}
+                              className="w-full rounded-lg border border-gray-200 p-1.5 text-xs dark:border-gray-700 dark:bg-gray-950 dark:text-white"
+                              placeholder="Qty"
+                            />
+                          </div>
+                          <div className="col-span-4">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              aria-label={`Item ${idx + 1} unit price`}
+                              value={lineItem.unitPrice ?? ''}
+                              onChange={(e) => {
+                                if (e.target.value !== '' && !/^\d*\.?\d*$/.test(e.target.value)) return;
+                                const next = [...items];
+                                next[idx] = { ...next[idx], unitPrice: e.target.value === '' ? '' : Number(e.target.value) };
+                                setItems(next);
+                              }}
+                              className="w-full rounded-lg border border-gray-200 p-1.5 text-xs dark:border-gray-700 dark:bg-gray-950 dark:text-white"
+                              placeholder="Rate"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Order Discount (₹)</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={editFormData.discount ?? 0}
+                    onChange={(e) => {
+                      if (e.target.value !== '' && !/^\d*\.?\d*$/.test(e.target.value)) return;
+                      setEditFormData({
+                        ...editFormData,
+                        discount: e.target.value === '' ? ('' as any) : Number(e.target.value),
+                      });
+                    }}
+                    className="mt-1 w-full rounded-xl border border-gray-200 p-2.5 text-sm dark:border-gray-800 dark:bg-gray-950 dark:text-white"
+                  />
+                </div>
+
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Total Selling Amount (₹)</label>
                   <input
@@ -1218,7 +1430,7 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
                     value={editFormData.totalAmount || 0}
                     className="mt-1 w-full rounded-xl border border-gray-200 p-2.5 text-sm bg-gray-50 text-gray-900 font-semibold dark:border-gray-800 dark:bg-gray-900 dark:text-white cursor-not-allowed"
                   />
-                  <p className="text-[10px] text-gray-500 mt-1">Auto-calculated: Qty (Units) × Unit Price</p>
+                  <p className="text-[10px] text-gray-500 mt-1">Auto-calculated: Sum(Qty × Unit Price) − Discount + Tax</p>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">Margin % & Amount</label>

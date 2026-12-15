@@ -4,7 +4,7 @@ import { Text } from '@/components/Themed';
 import { useAuthStore } from '../../../store/authStore';
 import { useThemeStore } from '../../../store/themeStore';
 import { Ionicons } from '@expo/vector-icons';
-import { ROLE_LABELS } from '../../../lib/constants';
+import { ROLE_LABELS, hasPermission } from '../../../lib/constants';
 import { useRouter } from 'expo-router';
 
 export default function SettingsScreen() {
@@ -68,6 +68,19 @@ export default function SettingsScreen() {
         <MenuButton icon="lock-closed-outline" title="Change Password" />
         <MenuButton icon="notifications-outline" title="Notifications" />
       </View>
+
+      {hasPermission(user.role, 'settings:read') && (
+        <>
+          <Text style={styles.sectionTitle}>AI & Integrations</Text>
+          <View style={styles.menuGroup}>
+            <MenuButton
+              icon="link-outline"
+              title="AI Plugins & App Connectors"
+              onPress={() => router.push('/(erp)/connectors' as any)}
+            />
+          </View>
+        </>
+      )}
 
       <Text style={styles.sectionTitle}>App Settings</Text>
       <View style={styles.menuGroup}>

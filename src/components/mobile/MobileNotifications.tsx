@@ -4,15 +4,17 @@ import React, { useState } from 'react';
 import useSWR from 'swr';
 import api from '@/lib/api';
 import { NotificationCard, Notification } from '@/components/shared/NotificationCard';
-import { Bell, CheckCircle2, Filter, Search } from 'lucide-react';
+import { Bell, CheckCircle2, Filter, RefreshCw, Search } from 'lucide-react';
+import { toast } from 'sonner';
 
 const fetcher = (url: string) => api.get(url).then(res => res.data.data);
 
 export default function MobileNotifications() {
   const [filter, setFilter] = useState('ALL'); // ALL, UNREAD
   const [moduleFilter, setModuleFilter] = useState('ALL');
-  
-  const endpoint = `/api/notifications?limit=50${filter === 'UNREAD' ? '&unread=true' : ''}${moduleFilter !== 'ALL' ? `&module=${moduleFilter}` : ''}`;
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  const endpoint = `/notifications?limit=50${filter === 'UNREAD' ? '&unread=true' : ''}${moduleFilter !== 'ALL' ? `&module=${moduleFilter}` : ''}`;
   
   const { data: notifRes, mutate, isLoading, error } = useSWR(endpoint, fetcher, { 
     refreshInterval: 300000,
@@ -51,6 +53,19 @@ export default function MobileNotifications() {
     }
   };
 
+  const handleSyncStockAlerts = async () => {
+    setIsSyncing(true);
+    try {
+      const res = await api.post('/customers/predictions', { includeWarning: true, includeDigest: true });
+      toast.success(res.data?.message || 'Checked customer stock alerts');
+      await mutate();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Failed to sync stock alerts');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   return (
     <div className="space-y-6 pb-20">
       {/* Filters */}
@@ -68,10 +83,10 @@ export default function MobileNotifications() {
             {f === 'ALL' ? 'All' : 'Unread'}
           </button>
         ))}
-        {['SYSTEM', 'SALES', 'INVENTORY'].map((m) => (
+        {['CUSTOMERS', 'SALES', 'INVENTORY', 'SYSTEM'].map((m) => (
           <button
             key={m}
-            onClick={() => setModuleFilter(m)}
+            onClick={() => setModuleFilter(moduleFilter === m ? 'ALL' : m)}
             className={`flex items-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-sm font-semibold transition-all ${
               moduleFilter === m 
                 ? 'bg-gray-900 text-white shadow-md dark:bg-white dark:text-gray-900' 
@@ -83,15 +98,25 @@ export default function MobileNotifications() {
         ))}
       </div>
       
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm text-gray-500 dark:text-gray-400">{unreadCount} unread messages</p>
-        <button 
-          onClick={handleMarkAllRead}
-          className="flex items-center gap-2 rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
-        >
-          <CheckCircle2 className="h-4 w-4" />
-          Mark all as read
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleSyncStockAlerts}
+            disabled={isSyncing}
+            className="flex items-center gap-1.5 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:bg-blue-900/30 dark:text-blue-300"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+            {isSyncing ? 'Checking...' : 'Check Stock'}
+          </button>
+          <button 
+            onClick={handleMarkAllRead}
+            className="flex items-center gap-2 rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+          >
+            <CheckCircle2 className="h-4 w-4" />
+            Mark all as read
+          </button>
+        </div>
       </div>
 
       <div className="space-y-4">

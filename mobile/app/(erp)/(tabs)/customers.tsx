@@ -244,9 +244,23 @@ export default function CustomersScreen() {
             <Text style={styles.pageSubtitle}>Manage all customers</Text>
           </View>
         </View>
-        <TouchableOpacity style={styles.newButton} onPress={handleOpenCreate}>
-          <Text style={styles.newButtonText}>+ New Customer</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <TouchableOpacity
+            style={[styles.newButton, { backgroundColor: '#3B82F6', paddingHorizontal: 10 }]}
+            onPress={() => router.push('/(erp)/routes' as any)}
+          >
+            <Text style={styles.newButtonText}>Routes</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.newButton, { backgroundColor: '#F59E0B', paddingHorizontal: 10 }]}
+            onPress={() => router.push('/(erp)/customers/followups' as any)}
+          >
+            <Text style={styles.newButtonText}>Alerts</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.newButton} onPress={handleOpenCreate}>
+            <Text style={styles.newButtonText}>+ New</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       <View style={styles.actionBar}>

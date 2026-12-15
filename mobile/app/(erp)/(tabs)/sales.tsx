@@ -17,6 +17,12 @@ import ActiveFilters from '../../../components/ActiveFilters';
 import { useFilterStore } from '../../../store/filterStore';
 import DatePickerField from '../../../components/DatePicker';
 import { formatDate } from '../../../lib/utils';
+import {
+  computeSalesOrderTotals,
+  resolveHydratedUnitPrice,
+  resolveOrderPaymentSummary,
+  round2,
+} from '../../../lib/sales-pricing';
 
 interface Order {
   id: string;
@@ -24,8 +30,16 @@ interface Order {
   orderDate: string;
   deliveryDate?: string;
   status: string;
+  subtotal?: number;
+  discount?: number;
+  totalGst?: number;
+  transportCharge?: number;
   totalAmount: number;
+  paidAmount?: number;
+  paymentMethod?: string;
   outstanding: number;
+  stockVersion?: number;
+  updatedAt?: string;
   notes: string;
   customerId: string;
   customer?: {
@@ -33,10 +47,14 @@ interface Order {
     name: string;
   };
   items?: Array<{
+    id?: string;
     productId: string;
     quantity: number;
+    weightPerUnit?: number;
     unitPrice: number;
+    discount?: number;
     gstRate: number;
+    product?: { name?: string };
   }>;
 }
 
@@ -84,12 +102,42 @@ export default function SalesScreen() {
 
   const [customerId, setCustomerId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('CREDIT');
+  const [editMeta, setEditMeta] = useState<{
+    stockVersion?: number;
+    updatedAt?: string;
+    paidAmount: number;
+    initialOutstanding: number;
+    discount: number;
+    gstRate: number;
+    transportCharge: number;
+    weightPerUnit: number;
+    items: Array<{
+      id?: string;
+      productId: string;
+      name?: string;
+      quantity: string;
+      weightPerUnit: number;
+      unitPrice: string;
+      discount: number;
+      gstRate: number;
+    }>;
+  }>({
+    paidAmount: 0,
+    initialOutstanding: 0,
+    discount: 0,
+    gstRate: 0,
+    transportCharge: 0,
+    weightPerUnit: 1,
+    items: [],
+  });
   
   const [formData, setFormData] = useState({
     type: '',
     quantity: '',
     productionCost: '',
     sellingCost: '',
+    discount: '0',
+    gstRate: '0',
     orderDate: new Date().toISOString().split('T')[0],
     deliveryDate: '',
     status: 'PENDING',
@@ -249,19 +297,27 @@ export default function SalesScreen() {
                   </tr>
                 </thead>
                 <tbody>
-                  ${(editableInvoice.items || []).map((item: any, idx: number) => `
+                  ${(editableInvoice.items || []).map((item: any, idx: number) => {
+                    const qty = Number(item.qty) || 0;
+                    const rate = Number(item.price) || 0;
+                    const taxable = item.taxable !== undefined ? Number(item.taxable) : qty * rate;
+                    const cgst = Number(item.cgst) || 0;
+                    const sgst = Number(item.sgst) || 0;
+                    const lineTotal = item.total !== undefined ? Number(item.total) : taxable + cgst + sgst;
+                    return `
                     <tr>
                       <td class="col-idx">${idx + 1}</td>
                       <td class="col-item">${item.name || ''}</td>
                       <td class="col-hsn">${item.hsn || ''}</td>
-                      <td class="col-qty">${item.qty || 0}</td>
-                      <td class="col-rate">${item.price || 0}</td>
-                      <td class="col-taxable">${(Number(item.qty) * Number(item.price)).toFixed(2)}</td>
-                      <td class="col-tax">${(Number(item.qty) * Number(item.price) * 0.09).toFixed(2)}</td>
-                      <td class="col-tax">${(Number(item.qty) * Number(item.price) * 0.09).toFixed(2)}</td>
-                      <td class="col-total">${item.total || 0}</td>
+                      <td class="col-qty">${qty}</td>
+                      <td class="col-rate">${rate}</td>
+                      <td class="col-taxable">${taxable.toFixed(2)}</td>
+                      <td class="col-tax">${cgst.toFixed(2)}</td>
+                      <td class="col-tax">${sgst.toFixed(2)}</td>
+                      <td class="col-total">${lineTotal.toFixed(2)}</td>
                     </tr>
-                  `).join('')}
+                  `;
+                  }).join('')}
                 </tbody>
               </table>
 
@@ -412,31 +468,71 @@ export default function SalesScreen() {
   };
 
   const calculateTotals = () => {
-    const qty = Number(formData.quantity) || 0;
-    const unitSellingPrice = Number(formData.sellingCost) || 0;
+    const lineInputs =
+      isEdit && editMeta.items.length > 1
+        ? editMeta.items.map((it) => ({
+            quantity: Number(it.quantity) || 0,
+            unitPrice: Number(it.unitPrice) || 0,
+            discount: Number(it.discount) || 0,
+            gstRate: Number(it.gstRate ?? formData.gstRate) || 0,
+          }))
+        : [
+            {
+              quantity: Number(formData.quantity) || 0,
+              unitPrice: Number(formData.sellingCost) || 0,
+              discount: Number(editMeta.items[0]?.discount) || 0,
+              gstRate: Number(formData.gstRate ?? editMeta.gstRate) || 0,
+            },
+          ];
+
+    const computed = computeSalesOrderTotals({
+      items: lineInputs,
+      discount: Number(formData.discount) || 0,
+      transportCharge: Number(editMeta.transportCharge) || 0,
+    });
+
+    const qty = lineInputs.reduce((s, it) => s + it.quantity, 0);
     const unitProdCost = Number(formData.productionCost) || 0;
-    
-    const totalSellingCost = qty * unitSellingPrice;
-    const totalProdCost = qty * unitProdCost;
-    
+    const totalSellingCost = computed.totalAmount;
+    const totalProdCost = round2(qty * unitProdCost);
+
     let marginStr = '';
+    let profitAmt = 0;
     if (totalSellingCost > 0 || totalProdCost > 0) {
-      const marginAmt = totalSellingCost - totalProdCost;
-      const marginPct = totalSellingCost > 0 ? ((marginAmt / totalSellingCost) * 100).toFixed(2) : '0';
-      marginStr = `${marginPct}% (₹${marginAmt.toFixed(2)})`;
+      profitAmt = round2(totalSellingCost - totalProdCost);
+      const marginPct = totalSellingCost > 0 ? ((profitAmt / totalSellingCost) * 100).toFixed(2) : '0';
+      marginStr = `${marginPct}% (₹${profitAmt.toFixed(2)})`;
     }
 
-    return { totalSellingCost, marginStr };
+    return {
+      totalSellingCost,
+      subtotal: computed.subtotal,
+      totalProdCost,
+      profitAmt,
+      marginStr,
+      computed,
+    };
   };
 
   const handleOpenCreate = () => {
     setCustomerId(customers.length > 0 ? customers[0].id : '');
     setPaymentMethod('CREDIT');
+    setEditMeta({
+      paidAmount: 0,
+      initialOutstanding: 0,
+      discount: 0,
+      gstRate: 0,
+      transportCharge: 0,
+      weightPerUnit: 1,
+      items: [],
+    });
     setFormData({
       type: '',
       quantity: '',
       productionCost: '',
       sellingCost: '350',
+      discount: '0',
+      gstRate: '0',
       orderDate: new Date().toISOString().split('T')[0],
       deliveryDate: '',
       status: 'PENDING',
@@ -450,18 +546,72 @@ export default function SalesScreen() {
 
   const handleOpenEdit = (order: Order) => {
     const notesData = parseNotes(order.notes);
-    
+    const orderItems = Array.isArray(order.items) ? order.items : [];
+    const distinctProds = [...new Set(orderItems.map((i: any) => i.productId).filter(Boolean))];
+    const qty = orderItems.reduce((sum: number, i: any) => sum + Number(i.quantity || 0), 0);
+
+    const hydratedUnitPrice = resolveHydratedUnitPrice({
+      orderTotalAmount: order.totalAmount,
+      orderSubtotal: order.subtotal,
+      orderDiscount: order.discount,
+      orderTotalGst: order.totalGst,
+      orderTransportCharge: order.transportCharge,
+      items: orderItems,
+      notes: notesData,
+      itemIndex: 0,
+    });
+
+    const unitProdCost =
+      notesData.productionCostPerUnit !== undefined && notesData.productionCostPerUnit !== ''
+        ? Number(notesData.productionCostPerUnit)
+        : qty > 0 && Number(notesData.productionCost) > 0
+        ? round2(Number(notesData.productionCost) / qty)
+        : 0;
+
     setCustomerId(order.customerId || '');
-    setPaymentMethod('CREDIT'); // Usually derived from another relation, default to CREDIT
-    
-    const qty = order.items?.reduce((sum: number, i: any) => sum + i.quantity, 0) || 0;
-    const unitPrice = order.items?.[0]?.unitPrice || 0;
+    setPaymentMethod(order.paymentMethod || 'CREDIT');
+    setEditMeta({
+      stockVersion: order.stockVersion,
+      updatedAt: order.updatedAt,
+      paidAmount: Number(order.paidAmount || 0),
+      initialOutstanding: Number(order.outstanding || 0),
+      discount: Number(order.discount || 0),
+      gstRate: Number(orderItems[0]?.gstRate || 0),
+      transportCharge: Number(order.transportCharge || 0),
+      weightPerUnit: Number(orderItems[0]?.weightPerUnit ?? notesData.weightPerUnit) || 1,
+      items:
+        distinctProds.length > 1
+          ? orderItems.map((it: any, idx: number) => ({
+              id: it.id,
+              productId: it.productId,
+              name: it.product?.name || `Item #${idx + 1}`,
+              quantity: String(Number(it.quantity) || 0),
+              weightPerUnit: Number(it.weightPerUnit) || 1,
+              unitPrice: String(
+                resolveHydratedUnitPrice({
+                  orderTotalAmount: order.totalAmount,
+                  orderSubtotal: order.subtotal,
+                  orderDiscount: order.discount,
+                  orderTotalGst: order.totalGst,
+                  orderTransportCharge: order.transportCharge,
+                  items: orderItems,
+                  notes: notesData,
+                  itemIndex: idx,
+                })
+              ),
+              discount: Number(it.discount || 0),
+              gstRate: Number(it.gstRate || 0),
+            }))
+          : [],
+    });
 
     setFormData({
       type: notesData.type || '',
       quantity: qty.toString(),
-      productionCost: notesData.productionCost || '',
-      sellingCost: notesData.sellingCost || unitPrice.toString(),
+      productionCost: unitProdCost > 0 ? String(unitProdCost) : '',
+      sellingCost: hydratedUnitPrice > 0 ? hydratedUnitPrice.toString() : (notesData.sellingCost || '0'),
+      discount: String(Number(order.discount || 0)),
+      gstRate: String(Number(orderItems[0]?.gstRate || 0)),
       orderDate: order.orderDate ? new Date(order.orderDate).toISOString().split('T')[0] : '',
       deliveryDate: order.deliveryDate ? new Date(order.deliveryDate).toISOString().split('T')[0] : '',
       status: order.status || 'PENDING',
@@ -479,33 +629,79 @@ export default function SalesScreen() {
       Alert.alert('Error', 'Please select a customer');
       return;
     }
-    if (!formData.quantity || !formData.sellingCost) {
+    if (editMeta.items.length <= 1 && (!formData.quantity || !formData.sellingCost)) {
       Alert.alert('Error', 'Quantity and Selling Price are required');
       return;
     }
-    
+
     setSaving(true);
     try {
-      const { totalSellingCost, marginStr } = calculateTotals();
-      
+      const { totalSellingCost, totalProdCost, profitAmt, marginStr } = calculateTotals();
+      const isMultiItemEdit = isEdit && editMeta.items.length > 1;
+      const qtyUnits = isMultiItemEdit
+        ? editMeta.items.reduce((s, it) => s + (Number(it.quantity) || 0), 0)
+        : Number(formData.quantity) || 0;
+      const unitSellingPrice = isMultiItemEdit
+        ? Number(editMeta.items[0]?.unitPrice) || 0
+        : Number(formData.sellingCost) || 0;
+      const unitProdCost = Number(formData.productionCost) || 0;
+
+      const outstandingEdited = Math.abs((Number(formData.outstanding) || 0) - editMeta.initialOutstanding) > 0.01;
+      const resolvedPay = resolveOrderPaymentSummary({
+        paymentMethod,
+        totalAmount: totalSellingCost,
+        existingPaidAmount: editMeta.paidAmount,
+        explicitOutstanding:
+          paymentMethod === 'CREDIT' && outstandingEdited ? Number(formData.outstanding) || 0 : undefined,
+        hasPricingFieldChange: true,
+      });
+
       const payloadNotes = {
         batchUsed: formData.batchUsed,
         type: formData.type,
-        productionCost: formData.productionCost,
-        sellingCost: formData.sellingCost,
+        weightPerUnit: editMeta.weightPerUnit,
+        quantityUnits: qtyUnits,
+        totalWeightKg: qtyUnits * editMeta.weightPerUnit,
+        productionCostPerUnit: unitProdCost,
+        productionCost: totalProdCost.toFixed(2),
+        unitSellingPrice: String(unitSellingPrice),
+        sellingCost: unitSellingPrice.toFixed(2),
+        profitAmt,
         margin: marginStr,
-        creditNotes: formData.creditNotes,
+        creditNotes: resolvedPay.outstanding > 0 ? String(resolvedPay.outstanding) : (formData.creditNotes || '0'),
       };
 
       if (isEdit) {
         await api.put(`/sales/${editId}`, {
+          paymentMethod: resolvedPay.paymentMethod,
+          paidAmount: resolvedPay.paidAmount,
+          outstanding: resolvedPay.outstanding,
+          creditAmount: resolvedPay.creditAmount,
           orderDate: formData.orderDate,
           deliveryDate: formData.deliveryDate,
           status: formData.status,
           totalAmount: totalSellingCost,
-          outstanding: Number(formData.outstanding) || 0,
-          quantity: Number(formData.quantity) || 0,
-          notes: payloadNotes
+          discount: Number(formData.discount || 0),
+          gstRate: Number(formData.gstRate || 0),
+          transportCharge: Number(editMeta.transportCharge || 0),
+          quantity: qtyUnits,
+          weightPerUnit: editMeta.weightPerUnit,
+          ...(editMeta.stockVersion !== undefined ? { expectedStockVersion: editMeta.stockVersion } : {}),
+          ...(editMeta.updatedAt ? { expectedUpdatedAt: editMeta.updatedAt } : {}),
+          ...(isMultiItemEdit
+            ? {
+                items: editMeta.items.map((it) => ({
+                  ...(it.id ? { id: it.id } : {}),
+                  productId: it.productId,
+                  quantity: Number(it.quantity) || 0,
+                  weightPerUnit: it.weightPerUnit || 1,
+                  unitPrice: Number(it.unitPrice) || 0,
+                  discount: Number(it.discount || 0),
+                  gstRate: Number(it.gstRate ?? formData.gstRate ?? 0),
+                })),
+              }
+            : { unitPrice: unitSellingPrice }),
+          notes: payloadNotes,
         });
         Alert.alert('Success', 'Sales order updated successfully');
       } else {
@@ -557,7 +753,7 @@ export default function SalesScreen() {
       setIsModalVisible(false);
       fetchData();
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.message || err.response?.data?.errors?.detail || 'Failed to save sales order');
+      Alert.alert('Error', err.response?.data?.errors?.detail || err.response?.data?.message || 'Failed to save sales order');
     } finally {
       setSaving(false);
     }
@@ -642,6 +838,8 @@ export default function SalesScreen() {
         style={styles.actionBtn}
         onPress={() => {
           setSelectedInvoice(item);
+          setEditableInvoice(JSON.parse(JSON.stringify(item)));
+          setIsInvoiceEditMode(false);
           setIsInvoicePreviewVisible(true);
         }}
       >
@@ -939,21 +1137,56 @@ export default function SalesScreen() {
                 />
               </View>
               <View style={[styles.formGroup, { flex: 1 }]}>
-                {!isEdit && (
-                  <>
-                    <Text style={styles.label}>Payment Terms</Text>
-                    <SearchableDropdown
-                      data={PAYMENT_METHODS}
-                      value={paymentMethod}
-                      onSelect={setPaymentMethod}
-                      keyExtractor={(item) => item.value}
-                      labelExtractor={(item) => item.label}
-                      placeholder="Select Terms"
-                    />
-                  </>
-                )}
+                <Text style={styles.label}>Payment Terms</Text>
+                <SearchableDropdown
+                  data={PAYMENT_METHODS}
+                  value={paymentMethod}
+                  onSelect={setPaymentMethod}
+                  keyExtractor={(item) => item.value}
+                  labelExtractor={(item) => item.label}
+                  placeholder="Select Terms"
+                />
               </View>
             </View>
+
+            {isEdit && editMeta.items.length > 1 && (
+              <View style={{ marginBottom: 12, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.border }}>
+                <Text style={[styles.label, { marginBottom: 6 }]}>Order Line Items ({editMeta.items.length})</Text>
+                {editMeta.items.map((line, idx) => (
+                  <View key={line.id || idx} style={[styles.formRow, { marginBottom: 6 }]}>
+                    <View style={{ flex: 1.5, justifyContent: 'center' }}>
+                      <Text style={{ color: colors.text, fontSize: 12 }} numberOfLines={1}>{line.name || `Item #${idx + 1}`}</Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <TextInput
+                        style={[styles.input, { padding: 8, fontSize: 13 }]}
+                        value={line.quantity}
+                        keyboardType="numeric"
+                        placeholder="Qty"
+                        onChangeText={(t) => {
+                          const next = [...editMeta.items];
+                          next[idx] = { ...next[idx], quantity: t };
+                          setEditMeta({ ...editMeta, items: next });
+                        }}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <TextInput
+                        style={[styles.input, { padding: 8, fontSize: 13 }]}
+                        value={line.unitPrice}
+                        keyboardType="numeric"
+                        placeholder="Rate"
+                        onChangeText={(t) => {
+                          const next = [...editMeta.items];
+                          next[idx] = { ...next[idx], unitPrice: t };
+                          setEditMeta({ ...editMeta, items: next });
+                        }}
+                      />
+                    </View>
+                  </View>
+                ))}
+              </View>
+            )}
 
             <View style={styles.formRow}>
               <View style={[styles.formGroup, { flex: 1 }]}>

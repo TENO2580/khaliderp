@@ -35,6 +35,7 @@ import {
   Legend,
 } from 'recharts';
 import useSWR from 'swr';
+import StockAlertsDashboardWidget from '@/components/shared/StockAlertsDashboardWidget';
 
 const fetcher = (url: string) => api.get(url).then(res => res.data.data);
 
@@ -259,6 +260,9 @@ export default function MobileDashboard() {
           subtitle="Today"
         />
       </div>
+
+      {/* Customer Stock Run-Out Reminders */}
+      <StockAlertsDashboardWidget />
 
       {/* Mobile Analytics Charts */}
       <div className="space-y-4 pt-2">

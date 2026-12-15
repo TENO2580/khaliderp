@@ -225,9 +225,9 @@ export default function DesktopBatches() {
         return (
           <div className="flex items-center gap-2">
             <div className="w-16 h-2 bg-gray-200 rounded-full overflow-hidden dark:bg-gray-700">
-              <div 
+              <div
                 className="h-full bg-emerald-500"
-                style={{ width: `${barWidth}%` }} 
+                style={{ width: `${barWidth}%` }}
               />
             </div>
             <span className="text-xs text-gray-500 font-medium">{pct}%</span>

@@ -4,15 +4,17 @@ import React, { useState } from 'react';
 import useSWR from 'swr';
 import api from '@/lib/api';
 import { NotificationCard, Notification } from '@/components/shared/NotificationCard';
-import { Bell, CheckCircle2, Filter, Search } from 'lucide-react';
+import { Bell, CheckCircle2, Filter, RefreshCw, Search } from 'lucide-react';
+import { toast } from 'sonner';
 
 const fetcher = (url: string) => api.get(url).then(res => res.data.data);
 
 export default function DesktopNotifications() {
   const [filter, setFilter] = useState('ALL'); // ALL, UNREAD
   const [moduleFilter, setModuleFilter] = useState('ALL');
-  
-  const endpoint = `/api/notifications?limit=50${filter === 'UNREAD' ? '&unread=true' : ''}${moduleFilter !== 'ALL' ? `&module=${moduleFilter}` : ''}`;
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  const endpoint = `/notifications?limit=50${filter === 'UNREAD' ? '&unread=true' : ''}${moduleFilter !== 'ALL' ? `&module=${moduleFilter}` : ''}`;
   
   const { data: notifRes, mutate, isLoading, error } = useSWR(endpoint, fetcher, { 
     refreshInterval: 300000,
@@ -51,6 +53,19 @@ export default function DesktopNotifications() {
     }
   };
 
+  const handleSyncStockAlerts = async () => {
+    setIsSyncing(true);
+    try {
+      const res = await api.post('/customers/predictions', { includeWarning: true, includeDigest: true });
+      toast.success(res.data?.message || 'Checked customer stock alerts');
+      await mutate();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Failed to sync stock alerts');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   return (
     <div className="flex h-[calc(100vh-4rem)] flex-col bg-gray-50/50 p-4 lg:p-8 dark:bg-[#12121a]">
       <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900/50">
@@ -63,6 +78,14 @@ export default function DesktopNotifications() {
           </div>
           
           <div className="flex items-center gap-3">
+            <button
+              onClick={handleSyncStockAlerts}
+              disabled={isSyncing}
+              className="flex items-center gap-2 rounded-lg bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:bg-blue-900/30 dark:text-blue-300 dark:hover:bg-blue-900/50"
+            >
+              <RefreshCw className={`h-4 w-4 ${isSyncing ? 'animate-spin' : ''}`} />
+              {isSyncing ? 'Checking...' : 'Check Stock Alerts'}
+            </button>
             <button 
               onClick={handleMarkAllRead}
               className="flex items-center gap-2 rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
@@ -100,7 +123,7 @@ export default function DesktopNotifications() {
               <div>
                 <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-gray-500">Modules</h3>
                 <div className="space-y-1">
-                  {['ALL', 'SALES', 'PRODUCTION', 'INVENTORY'].map((m) => (
+                  {['ALL', 'CUSTOMERS', 'SALES', 'PRODUCTION', 'INVENTORY'].map((m) => (
                     <button
                       key={m}
                       onClick={() => setModuleFilter(m)}

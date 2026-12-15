@@ -84,6 +84,12 @@ export const NAV_ITEMS: NavItem[] = [
     permission: 'dashboard:read',
   },
   {
+    title: 'AI Connectors',
+    href: '/(erp)/connectors',
+    icon: 'link-outline',
+    permission: 'settings:read',
+  },
+  {
     title: 'Settings',
     href: '/(erp)/settings',
     icon: 'settings-outline',

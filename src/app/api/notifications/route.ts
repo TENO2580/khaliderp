@@ -7,6 +7,20 @@ import { NotificationService } from '@/lib/services/NotificationService';
 export const dynamic = 'force-dynamic';
 
 
+function buildNotificationAudienceWhere(user: { id: string; role: string }) {
+  const visibleRoles =
+    user.role === 'SUPER_ADMIN'
+      ? ['SUPER_ADMIN', 'ADMIN']
+      : [user.role];
+
+  return {
+    OR: [
+      { userId: user.id },
+      { role: { in: visibleRoles as any } },
+    ],
+  };
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { user, error } = await authenticateRequest(req);
@@ -21,10 +35,7 @@ export async function GET(req: NextRequest) {
 
     // Build the query where clause
     const where: any = {
-      OR: [
-        { userId: user.id },
-        { role: user.role }
-      ]
+      ...buildNotificationAudienceWhere(user),
     };
 
     if (unreadOnly) {
@@ -59,10 +70,7 @@ export async function GET(req: NextRequest) {
     // Get unread count for badge
     const unreadCount = await prisma.notification.count({
       where: {
-        OR: [
-          { userId: user.id },
-          { role: user.role }
-        ],
+        ...buildNotificationAudienceWhere(user),
         isRead: false,
         isArchived: false,
       }
@@ -92,10 +100,7 @@ export async function PATCH(req: NextRequest) {
     if (body.action === 'markAllRead') {
       await prisma.notification.updateMany({
         where: {
-          OR: [
-            { userId: user.id },
-            { role: user.role }
-          ],
+          ...buildNotificationAudienceWhere(user),
           isRead: false
         },
         data: {

@@ -24,6 +24,7 @@ export function formatCurrency(amount: number | null | undefined): string {
 export function formatDate(date: string | Date | null | undefined, options?: Intl.DateTimeFormatOptions): string {
   if (!date) return '-';
   const d = typeof date === 'string' ? new Date(date) : date;
+  if (isNaN(d.getTime()) || d.getUTCFullYear() < 1980) return '-';
   return d.toLocaleDateString('en-IN', {
     day: '2-digit',
     month: 'short',
@@ -35,8 +36,10 @@ export function formatDate(date: string | Date | null | undefined, options?: Int
 /**
  * Format date with time
  */
-export function formatDateTime(date: string | Date): string {
+export function formatDateTime(date: string | Date | null | undefined): string {
+  if (!date) return '-';
   const d = typeof date === 'string' ? new Date(date) : date;
+  if (isNaN(d.getTime()) || d.getUTCFullYear() < 1980) return '-';
   return d.toLocaleString('en-IN', {
     day: '2-digit',
     month: 'short',

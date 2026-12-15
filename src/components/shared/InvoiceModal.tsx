@@ -3,6 +3,7 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { Printer, Download, X, FileText, Check } from 'lucide-react';
 import { formatCurrency } from '@/lib/utils';
+import { buildConsistentInvoiceSummary } from '@/lib/sales-pricing';
 
 interface InvoiceItem {
   description: string;
@@ -86,43 +87,51 @@ export default function InvoiceModal({ isOpen, onClose, order, customData }: Inv
   const location = customData?.location || order?.customer?.city || notes?.location || 'Nil';
   const address = customData?.address || order?.customer?.address || notes?.address || 'Nil';
 
-  // Extract items
+  // Extract normalized consistent items & totals
   let items: InvoiceItem[] = [];
+  let invoiceSubtotal = 0;
+  let invoiceDiscount = 0;
+  let invoiceGst = 0;
+  let invoiceTransport = 0;
+  let grandTotal = 0;
+
   if (customData?.items && customData.items.length > 0) {
-    items = customData.items;
-  } else if (order?.items && Array.isArray(order.items) && order.items.length > 0) {
-    items = order.items.map((i: any) => {
-      const q = Number(i.quantity) || 0;
-      const r = Number(i.unitPrice) || 0;
-      const a = Number(i.amount) || Math.round((q * r + Number.EPSILON) * 100) / 100;
+    items = customData.items.map((it) => {
+      const q = Number(it.quantity) || 0;
+      const r = Number(it.rate) || 0;
+      const a = Number(it.amount) || Math.round((q * r + Number.EPSILON) * 100) / 100;
       return {
-        description: i.product?.name || i.rawMaterial?.name || notes?.type || 'CANDLE PACK',
+        ...it,
         quantity: q,
         rate: r,
         amount: Math.round((a + Number.EPSILON) * 100) / 100,
-        remarks: '',
       };
     });
+    invoiceSubtotal = Math.round((items.reduce((sum, item) => sum + item.amount, 0) + Number.EPSILON) * 100) / 100;
+    grandTotal =
+      customData?.grandTotal !== undefined
+        ? Math.round((Number(customData.grandTotal) + Number.EPSILON) * 100) / 100
+        : invoiceSubtotal;
   } else {
-    // Default fallback from order / notes
-    const qty = Number(notes?.quantity) || order?.quantity || 20;
-    const rate = Number(notes?.sellingCost) || (order?.totalAmount ? Number(order.totalAmount) / qty : 56);
-    const total = Number(order?.totalAmount) || Math.round((qty * rate + Number.EPSILON) * 100) / 100;
-    const desc = notes?.type || order?.type || 'WHITE CANDLE';
-    items = [
-      {
-        description: desc,
-        quantity: qty,
-        rate: rate,
-        amount: Math.round((total + Number.EPSILON) * 100) / 100,
-        remarks: '',
-      }
-    ];
+    const summary = buildConsistentInvoiceSummary(order, notes);
+    items = summary.items.map((it) => ({
+      description: it.description,
+      quantity: it.quantity,
+      rate: it.rate,
+      amount: it.amount,
+      remarks: it.remarks || '',
+    }));
+    invoiceSubtotal = summary.subtotal;
+    invoiceDiscount = summary.discount;
+    invoiceGst = summary.totalGst;
+    invoiceTransport = summary.transportCharge;
+    grandTotal =
+      customData?.grandTotal !== undefined
+        ? Math.round((Number(customData.grandTotal) + Number.EPSILON) * 100) / 100
+        : summary.grandTotal;
   }
 
-  const grandTotal = customData?.grandTotal !== undefined 
-    ? Math.round((Number(customData.grandTotal) + Number.EPSILON) * 100) / 100
-    : (order?.totalAmount ? Math.round((Number(order.totalAmount) + Number.EPSILON) * 100) / 100 : items.reduce((sum, item) => sum + item.amount, 0));
+  const hasExtraSummaryRows = invoiceDiscount > 0.01 || invoiceGst > 0.01 || invoiceTransport > 0.01;
 
   const companyName = customData?.companyName || 'LAKSHMI CANDLES';
   const companySubtitle = customData?.companySubtitle || 'Manufacturers & Wholesale Suppliers';
@@ -155,7 +164,7 @@ export default function InvoiceModal({ isOpen, onClose, order, customData }: Inv
           <td style="${cellStyle} ${centerStyle}">${formatInvoiceNumber(item.amount)}</td>
           <td style="${cellStyleLast} ${centerStyle}">${item.remarks || ''}</td>
         </tr>`;
-      } else if (isLastFiller && totalRows <= minRows) {
+      } else if (isLastFiller && totalRows <= minRows && !hasExtraSummaryRows) {
         itemRowsHtml += `<tr style="height: 32px;">
           <td style="${cellStyle} ${centerStyle}">${idx + 1}</td>
           <td style="${cellStyle}"></td>
@@ -176,10 +185,42 @@ export default function InvoiceModal({ isOpen, onClose, order, customData }: Inv
       }
     }
 
-    // Grand total row for > 5 items
+    // Adjustment & Grand Total footer rows (shown cleanly when >5 items OR when discounts/taxes/transport apply)
     let grandTotalRowHtml = '';
-    if (totalRows > minRows) {
-      grandTotalRowHtml = `<tr style="${boldStyle}">
+    if (hasExtraSummaryRows) {
+      grandTotalRowHtml += `<tr style="height: 28px;">
+        <td colspan="3" style="${cellStyle}"></td>
+        <td style="${cellStyle} ${boldStyle} ${centerStyle}">Subtotal</td>
+        <td style="${cellStyle} ${centerStyle}">₹${formatInvoiceNumber(invoiceSubtotal)}</td>
+        <td style="${cellStyleLast}"></td>
+      </tr>`;
+      if (invoiceDiscount > 0.01) {
+        grandTotalRowHtml += `<tr style="height: 28px;">
+          <td colspan="3" style="${cellStyle}"></td>
+          <td style="${cellStyle} ${centerStyle}">Discount (-)</td>
+          <td style="${cellStyle} ${centerStyle}">₹${formatInvoiceNumber(invoiceDiscount)}</td>
+          <td style="${cellStyleLast}"></td>
+        </tr>`;
+      }
+      if (invoiceGst > 0.01) {
+        grandTotalRowHtml += `<tr style="height: 28px;">
+          <td colspan="3" style="${cellStyle}"></td>
+          <td style="${cellStyle} ${centerStyle}">GST (+)</td>
+          <td style="${cellStyle} ${centerStyle}">₹${formatInvoiceNumber(invoiceGst)}</td>
+          <td style="${cellStyleLast}"></td>
+        </tr>`;
+      }
+      if (invoiceTransport > 0.01) {
+        grandTotalRowHtml += `<tr style="height: 28px;">
+          <td colspan="3" style="${cellStyle}"></td>
+          <td style="${cellStyle} ${centerStyle}">Transport (+)</td>
+          <td style="${cellStyle} ${centerStyle}">₹${formatInvoiceNumber(invoiceTransport)}</td>
+          <td style="${cellStyleLast}"></td>
+        </tr>`;
+      }
+    }
+    if (totalRows > minRows || hasExtraSummaryRows) {
+      grandTotalRowHtml += `<tr style="${boldStyle}">
         <td colspan="3" style="${cellStyle}"></td>
         <td style="${cellStyle} ${boldStyle} ${centerStyle}">Grand Total: -</td>
         <td style="${cellStyle} ${boldStyle} ${centerStyle}">₹${formatInvoiceNumber(grandTotal)}/-</td>
@@ -437,7 +478,7 @@ export default function InvoiceModal({ isOpen, onClose, order, customData }: Inv
                         <td className="p-1.5 border-r border-black text-center">{rowNum}</td>
                         <td className="p-1.5 border-r border-black"></td>
                         <td className="p-1.5 border-r border-black"></td>
-                        {isLastFiller ? (
+                        {isLastFiller && !hasExtraSummaryRows ? (
                           <>
                             <td className="p-1.5 border-r border-black font-bold text-center">Grand Total: -</td>
                             <td className="p-1.5 border-r border-black font-bold text-center">₹{formatInvoiceNumber(grandTotal)}/-</td>
@@ -454,8 +495,43 @@ export default function InvoiceModal({ isOpen, onClose, order, customData }: Inv
                     );
                   })}
 
-                  {/* If items exceeded 5 rows, show explicit total row */}
-                  {totalRows > minRows && (
+                  {hasExtraSummaryRows && (
+                    <>
+                      <tr className="border-b border-black">
+                        <td colSpan={3} className="p-1.5 border-r border-black"></td>
+                        <td className="p-1.5 border-r border-black font-semibold text-center">Subtotal</td>
+                        <td className="p-1.5 border-r border-black text-center">₹{formatInvoiceNumber(invoiceSubtotal)}</td>
+                        <td className="p-1.5"></td>
+                      </tr>
+                      {invoiceDiscount > 0.01 && (
+                        <tr className="border-b border-black">
+                          <td colSpan={3} className="p-1.5 border-r border-black"></td>
+                          <td className="p-1.5 border-r border-black text-center">Discount (-)</td>
+                          <td className="p-1.5 border-r border-black text-center">₹{formatInvoiceNumber(invoiceDiscount)}</td>
+                          <td className="p-1.5"></td>
+                        </tr>
+                      )}
+                      {invoiceGst > 0.01 && (
+                        <tr className="border-b border-black">
+                          <td colSpan={3} className="p-1.5 border-r border-black"></td>
+                          <td className="p-1.5 border-r border-black text-center">GST (+)</td>
+                          <td className="p-1.5 border-r border-black text-center">₹{formatInvoiceNumber(invoiceGst)}</td>
+                          <td className="p-1.5"></td>
+                        </tr>
+                      )}
+                      {invoiceTransport > 0.01 && (
+                        <tr className="border-b border-black">
+                          <td colSpan={3} className="p-1.5 border-r border-black"></td>
+                          <td className="p-1.5 border-r border-black text-center">Transport (+)</td>
+                          <td className="p-1.5 border-r border-black text-center">₹{formatInvoiceNumber(invoiceTransport)}</td>
+                          <td className="p-1.5"></td>
+                        </tr>
+                      )}
+                    </>
+                  )}
+
+                  {/* Explicit total row when items > 5 or adjustments exist */}
+                  {(totalRows > minRows || hasExtraSummaryRows) && (
                     <tr className="border-b border-black font-bold">
                       <td colSpan={3} className="p-1.5 border-r border-black"></td>
                       <td className="p-1.5 border-r border-black text-center">Grand Total: -</td>

@@ -229,9 +229,9 @@ export default function MobileBatches() {
         return (
           <div className="flex items-center gap-2">
             <div className="w-16 h-2 bg-gray-200 rounded-full overflow-hidden dark:bg-gray-700">
-              <div 
+              <div
                 className="h-full bg-emerald-500"
-                style={{ width: `${barWidth}%` }} 
+                style={{ width: `${barWidth}%` }}
               />
             </div>
             <span className="text-xs text-gray-500 font-medium">{pct}%</span>
@@ -453,13 +453,13 @@ export default function MobileBatches() {
 
       {viewMode === 'table' ? (
         <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-800 overflow-hidden">
-          <DataTable 
-            columns={columns} 
-            data={batches} 
-            enableInlineEdit={true} 
-            onBatchSave={handleBatchSave} 
+          <DataTable
+            columns={columns}
+            data={batches}
+            enableInlineEdit={true}
+            onBatchSave={handleBatchSave}
             onExportClick={handleExport}
-            hideToolbar={true} 
+            hideToolbar={true}
             totalItems={totalItems}
             page={page}
             totalPages={totalPages}
@@ -539,7 +539,7 @@ export default function MobileBatches() {
               </div>
             );
           })}
-          
+
           <MobilePagination
             page={page}
             totalPages={totalPages}
@@ -548,9 +548,9 @@ export default function MobileBatches() {
           />
         </div>
       )}
-      
+
       {/* Floating Action Button for Create Batch */}
-      <button 
+      <button
         onClick={() => {
           setEditBatch(null);
           setIsCreateOpen(true);

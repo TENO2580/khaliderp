@@ -5,7 +5,7 @@ import { View, ScrollView, TouchableOpacity, StyleSheet, Text } from 'react-nati
 import { 
   Home, PieChart, Bell, UserCircle, Users, 
   ShoppingCart, Archive, Bus, Settings, 
-  Search, TrendingUp, Sparkles, Package, LayoutGrid
+  Search, TrendingUp, Sparkles, Package, LayoutGrid, Plug
 } from 'lucide-react-native';
 import { useAuthStore } from '../../../store/authStore';
 import { NAV_ITEMS, hasPermission } from '../../../lib/constants';
@@ -26,6 +26,7 @@ function getLucideIcon(iconName: string, color: string) {
     case 'person-outline': return <Users size={20} color={color} strokeWidth={2.5} />;
     case 'stats-chart-outline': return <TrendingUp size={20} color={color} strokeWidth={2.5} />;
     case 'bulb-outline': return <Sparkles size={20} color={color} strokeWidth={2.5} />;
+    case 'link-outline': return <Plug size={20} color={color} strokeWidth={2.5} />;
     case 'settings-outline': return <Settings size={20} color={color} strokeWidth={2.5} />;
     case 'grid-outline': return <LayoutGrid size={20} color={color} strokeWidth={2.5} />;
     default: return <Package size={20} color={color} strokeWidth={2.5} />;
@@ -111,6 +112,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="reports" />
       <Tabs.Screen name="intelligence" />
       <Tabs.Screen name="pricing" />
+      <Tabs.Screen name="connectors" />
       <Tabs.Screen name="settings" />
     </Tabs>
   );

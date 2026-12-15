@@ -1,6 +1,6 @@
 import React, { useState, useCallback } from 'react';
 import { useThemeStore } from '../../../store/themeStore';
-import { StyleSheet, View, FlatList, ActivityIndicator, TouchableOpacity, InteractionManager, RefreshControl } from 'react-native';
+import { StyleSheet, View, FlatList, ActivityIndicator, TouchableOpacity, InteractionManager, RefreshControl, Linking } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Text } from '@/components/Themed';
 import api from '../../../lib/api';
@@ -15,7 +15,15 @@ interface Notification {
   message: string;
   type: string;
   module: string;
+  category?: string;
   priority: string;
+  link?: string;
+  metadata?: {
+    whatsappNumber?: string;
+    callNumber?: string;
+    whatsappMessage?: string;
+    recommendedOrderKg?: number;
+  } | null;
   isRead: boolean;
   createdAt: string;
 }
@@ -70,11 +78,18 @@ export default function NotificationsScreen() {
 
   const getPriorityColor = (priority: string) => {
     switch (priority) {
-      case 'URGENT': return '#EF4444';
-      case 'HIGH': return '#F59E0B';
-      case 'NORMAL': return '#2996A8';
-      case 'LOW': return colors.textSecondary;
-      default: return colors.textSecondary;
+      case 'CRITICAL':
+      case 'URGENT':
+        return '#EF4444';
+      case 'HIGH':
+        return '#F59E0B';
+      case 'MEDIUM':
+      case 'NORMAL':
+        return '#2996A8';
+      case 'LOW':
+        return colors.textSecondary;
+      default:
+        return colors.textSecondary;
     }
   };
 
@@ -105,8 +120,32 @@ export default function NotificationsScreen() {
     return formatDate(date);
   };
 
+  const handleSyncStockAlerts = async () => {
+    try {
+      await api.post('/customers/predictions', { includeWarning: true, includeDigest: true });
+      await fetchNotifications();
+    } catch (error) {
+      console.error('Failed to sync stock alerts', error);
+    }
+  };
+
+  const handleNotificationPress = async (item: Notification) => {
+    if (!item.isRead) {
+      api.patch(`/notifications/${item.id}`, { action: 'read' }).catch(() => {});
+      setNotifications((prev) => prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n)));
+      setUnreadCount((c) => Math.max(0, c - 1));
+    }
+    if (item.module === 'CUSTOMERS') {
+      router.push('/(erp)/customers/followups' as any);
+    }
+  };
+
   const renderItem = ({ item }: { item: Notification }) => (
-    <View style={[styles.notifCard, !item.isRead && styles.unreadCard]}>
+    <TouchableOpacity
+      activeOpacity={0.8}
+      onPress={() => handleNotificationPress(item)}
+      style={[styles.notifCard, !item.isRead && styles.unreadCard]}
+    >
       <View style={[styles.iconCircle, { backgroundColor: getPriorityColor(item.priority) + '20' }]}>
         <Ionicons name={getModuleIcon(item.module)} size={18} color={getPriorityColor(item.priority)} />
       </View>
@@ -115,7 +154,33 @@ export default function NotificationsScreen() {
           <Text style={[styles.notifTitle, !item.isRead && { color: colors.text }]} numberOfLines={1}>{item.title}</Text>
           <Text style={styles.notifTime}>{formatTime(item.createdAt)}</Text>
         </View>
-        <Text style={styles.notifMessage} numberOfLines={2}>{item.message}</Text>
+        <Text style={styles.notifMessage} numberOfLines={3}>{item.message}</Text>
+        {item.category === 'STOCK_ALERT' && (item.metadata?.whatsappNumber || item.metadata?.callNumber) && (
+          <View style={styles.notifActionsRow}>
+            {item.metadata?.callNumber && (
+              <TouchableOpacity
+                style={[styles.notifActionBtn, { backgroundColor: '#2563EB20' }]}
+                onPress={() => Linking.openURL(`tel:${item.metadata?.callNumber}`).catch(() => {})}
+              >
+                <Ionicons name="call-outline" size={12} color="#2563EB" />
+                <Text style={[styles.notifActionText, { color: '#2563EB' }]}>Call</Text>
+              </TouchableOpacity>
+            )}
+            {item.metadata?.whatsappNumber && item.metadata?.whatsappMessage && (
+              <TouchableOpacity
+                style={[styles.notifActionBtn, { backgroundColor: '#10B98120' }]}
+                onPress={() =>
+                  Linking.openURL(
+                    `https://wa.me/${item.metadata?.whatsappNumber}?text=${encodeURIComponent(item.metadata?.whatsappMessage || '')}`
+                  ).catch(() => {})
+                }
+              >
+                <Ionicons name="logo-whatsapp" size={12} color="#10B981" />
+                <Text style={[styles.notifActionText, { color: '#10B981' }]}>WhatsApp Client</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
         <View style={styles.notifMeta}>
           <View style={[styles.moduleBadge, { backgroundColor: getPriorityColor(item.priority) + '20' }]}>
             <Text style={[styles.moduleBadgeText, { color: getPriorityColor(item.priority) }]}>{item.module}</Text>
@@ -123,7 +188,7 @@ export default function NotificationsScreen() {
           {!item.isRead && <View style={styles.unreadDot} />}
         </View>
       </View>
-    </View>
+    </TouchableOpacity>
   );
 
   return (
@@ -138,11 +203,16 @@ export default function NotificationsScreen() {
             <Text style={styles.pageSubtitle}>{unreadCount > 0 ? `${unreadCount} unread` : 'All caught up'}</Text>
           </View>
         </View>
-        {unreadCount > 0 && (
-          <TouchableOpacity style={styles.markReadBtn} onPress={handleMarkAllRead}>
-            <Text style={styles.markReadText}>Mark all read</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <TouchableOpacity style={[styles.markReadBtn, { backgroundColor: '#F59E0B' }]} onPress={handleSyncStockAlerts}>
+            <Text style={styles.markReadText}>Check Stock</Text>
           </TouchableOpacity>
-        )}
+          {unreadCount > 0 && (
+            <TouchableOpacity style={styles.markReadBtn} onPress={handleMarkAllRead}>
+              <Text style={styles.markReadText}>Mark read</Text>
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
       {isInteracting || (loading && notifications.length === 0) ? (
@@ -192,6 +262,9 @@ const getStyles = (colors: any) => StyleSheet.create({
   notifTime: { fontSize: 11, color: colors.textSecondary },
   notifMessage: { fontSize: 13, color: colors.textSecondary, lineHeight: 18, marginBottom: 6 },
   notifMeta: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  notifActionsRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
+  notifActionBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
+  notifActionText: { fontSize: 11, fontWeight: 'bold' },
   moduleBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 },
   moduleBadgeText: { fontSize: 10, fontWeight: 'bold' },
   unreadDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#2996A8' },

@@ -21,10 +21,89 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       quantity,
       weightPerUnit,
       returnedQty,
+      unitPrice,
+      discount,
+      discountPercent,
+      transportCharge,
+      gstRate,
+      items,
       paymentMethod,
       paidAmount,
       creditAmount,
+      expectedStockVersion,
+      expectedUpdatedAt,
     } = body;
+
+    const parseOptionalNonNegative = (raw: unknown, fieldName: string): number | undefined => {
+      if (raw === undefined || raw === null || raw === '') return undefined;
+      const num = Number(raw);
+      if (!Number.isFinite(num) || num < 0) {
+        throw new InventoryError(`${fieldName} must be a valid non-negative number`, 400);
+      }
+      return num;
+    };
+
+    const validatedUnitPrice = parseOptionalNonNegative(unitPrice, 'unitPrice');
+    const validatedDiscount = parseOptionalNonNegative(discount, 'discount');
+    const validatedDiscountPercent = parseOptionalNonNegative(discountPercent, 'discountPercent');
+    if (validatedDiscountPercent !== undefined && validatedDiscountPercent > 100) {
+      return errorResponse('discountPercent must be between 0 and 100', 400);
+    }
+    const validatedTransportCharge = parseOptionalNonNegative(transportCharge, 'transportCharge');
+    const validatedGstRate = parseOptionalNonNegative(gstRate, 'gstRate');
+    const validatedQuantity = parseOptionalNonNegative(quantity, 'quantity');
+    if (validatedQuantity !== undefined && validatedQuantity <= 0) {
+      return errorResponse('quantity must be greater than zero', 400);
+    }
+    const validatedWeightPerUnit = parseOptionalNonNegative(weightPerUnit, 'weightPerUnit');
+    const validatedReturnedQty = parseOptionalNonNegative(returnedQty, 'returnedQty');
+    const validatedTotalAmount = parseOptionalNonNegative(totalAmount, 'totalAmount');
+    const validatedOutstanding = parseOptionalNonNegative(outstanding, 'outstanding');
+    const validatedPaidAmount = parseOptionalNonNegative(paidAmount, 'paidAmount');
+    const validatedCreditAmount = parseOptionalNonNegative(creditAmount, 'creditAmount');
+    let validatedExpectedStockVersion: number | undefined;
+    if (expectedStockVersion !== undefined && expectedStockVersion !== null && expectedStockVersion !== '') {
+      const sv = Number(expectedStockVersion);
+      if (!Number.isInteger(sv) || sv < 0) {
+        return errorResponse('expectedStockVersion must be a non-negative integer', 400);
+      }
+      validatedExpectedStockVersion = sv;
+    }
+
+    let validatedItems: any[] | undefined;
+    if (items !== undefined) {
+      if (!Array.isArray(items) || items.length === 0) {
+        return errorResponse('items must be a non-empty array when provided', 400);
+      }
+      validatedItems = items.map((it: any, idx: number) => {
+        const q = Number(it.quantity);
+        const p = Number(it.unitPrice);
+        const d = it.discount !== undefined ? Number(it.discount) : undefined;
+        const g = it.gstRate !== undefined ? Number(it.gstRate) : undefined;
+        const w = it.weightPerUnit !== undefined ? Number(it.weightPerUnit) : undefined;
+        if (!Number.isFinite(q) || q <= 0) {
+          throw new InventoryError(`items[${idx}].quantity must be greater than zero`, 400);
+        }
+        if (!Number.isFinite(p) || p < 0) {
+          throw new InventoryError(`items[${idx}].unitPrice must be a valid non-negative number`, 400);
+        }
+        if (d !== undefined && (!Number.isFinite(d) || d < 0)) {
+          throw new InventoryError(`items[${idx}].discount must be a non-negative number`, 400);
+        }
+        if (g !== undefined && (!Number.isFinite(g) || g < 0)) {
+          throw new InventoryError(`items[${idx}].gstRate must be a non-negative number`, 400);
+        }
+        return {
+          ...(it.id ? { id: String(it.id) } : {}),
+          ...(it.productId ? { productId: String(it.productId) } : {}),
+          quantity: q,
+          ...(w !== undefined && Number.isFinite(w) && w > 0 ? { weightPerUnit: w } : {}),
+          unitPrice: p,
+          ...(d !== undefined ? { discount: d } : {}),
+          ...(g !== undefined ? { gstRate: g } : {}),
+        };
+      });
+    }
 
     let parsedOrderDate: Date | undefined;
     if (orderDate) parsedOrderDate = new Date(orderDate);
@@ -41,15 +120,23 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
           orderDate: parsedOrderDate,
           deliveryDate: parsedDeliveryDate,
           status,
-          quantity: quantity !== undefined ? Number(quantity) : undefined,
-          weightPerUnit: weightPerUnit !== undefined ? Number(weightPerUnit) : undefined,
-          returnedQty: returnedQty !== undefined ? Number(returnedQty) : undefined,
-          totalAmount: totalAmount !== undefined ? Number(totalAmount) : undefined,
-          outstanding: outstanding !== undefined ? Number(outstanding) : undefined,
-          paidAmount: paidAmount !== undefined ? Number(paidAmount) : undefined,
-          creditAmount: creditAmount !== undefined ? Number(creditAmount) : undefined,
+          quantity: validatedQuantity,
+          weightPerUnit: validatedWeightPerUnit,
+          returnedQty: validatedReturnedQty,
+          unitPrice: validatedUnitPrice,
+          discount: validatedDiscount,
+          discountPercent: validatedDiscountPercent,
+          transportCharge: validatedTransportCharge,
+          gstRate: validatedGstRate,
+          items: validatedItems,
+          totalAmount: validatedTotalAmount,
+          outstanding: validatedOutstanding,
+          paidAmount: validatedPaidAmount,
+          creditAmount: validatedCreditAmount,
           paymentMethod,
           notes,
+          expectedStockVersion: validatedExpectedStockVersion,
+          expectedUpdatedAt,
         });
 
         const existingInvoice = await tx.invoice.findUnique({ where: { orderId: order.id } });
@@ -58,17 +145,17 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
             where: { id: existingInvoice.id },
             data: {
               subtotal: order.subtotal,
-              cgst: 0,
-              sgst: 0,
-              igst: 0,
-              totalGst: 0,
+              cgst: order.cgst,
+              sgst: order.sgst,
+              igst: order.igst,
+              totalGst: order.totalGst,
               transportCharge: order.transportCharge,
               totalAmount: order.totalAmount,
               outstanding: isInactiveOrderStatus(order.status) ? 0 : order.outstanding,
               paidAmount: order.paidAmount,
               status: isInactiveOrderStatus(order.status)
                 ? 'CANCELLED'
-                : order.outstanding === 0
+                : order.outstanding <= 0.009
                 ? 'PAID'
                 : order.paidAmount > 0
                 ? 'PARTIAL'
@@ -82,15 +169,15 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
               orderId: order.id,
               customerId: order.customerId,
               subtotal: order.subtotal,
-              cgst: 0,
-              sgst: 0,
-              igst: 0,
-              totalGst: 0,
+              cgst: order.cgst,
+              sgst: order.sgst,
+              igst: order.igst,
+              totalGst: order.totalGst,
               transportCharge: order.transportCharge,
               totalAmount: order.totalAmount,
               outstanding: order.outstanding,
               paidAmount: order.paidAmount,
-              status: 'ISSUED',
+              status: order.outstanding <= 0.009 ? 'PAID' : order.paidAmount > 0 ? 'PARTIAL' : 'ISSUED',
             },
           });
         }

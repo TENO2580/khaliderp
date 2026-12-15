@@ -6,8 +6,8 @@ export function formatDate(date: string | Date | null | undefined, options?: Int
   if (!date) return '-';
   const d = typeof date === 'string' ? new Date(date) : date;
   
-  // Check if date is valid
-  if (isNaN(d.getTime())) return '-';
+  // Check if date is valid and not a pre-1980 Unix epoch placeholder
+  if (isNaN(d.getTime()) || d.getUTCFullYear() < 1980) return '-';
 
   return d.toLocaleDateString('en-IN', {
     day: '2-digit',

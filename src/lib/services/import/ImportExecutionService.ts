@@ -272,6 +272,15 @@ export class ImportExecutionService {
                 }
 
                 if (existingOrder) {
+                  const updatedUnitPrice =
+                    quantity > 0 ? Math.round((calculatedTotalSellingCost / quantity) * 10000) / 10000 : sellingCost;
+                  const explicitCredit =
+                    credit !== undefined && credit !== null ? Math.max(0, Math.round(Number(credit) * 100) / 100) : undefined;
+                  const updatedPaid =
+                    explicitCredit !== undefined
+                      ? Math.max(0, Math.round((calculatedTotalSellingCost - explicitCredit) * 100) / 100)
+                      : undefined;
+
                   await SalesStockService.updateSalesOrder(tx, {
                     orderId: existingOrder.id,
                     userId: user?.id ?? null,
@@ -279,9 +288,16 @@ export class ImportExecutionService {
                     status: status as any,
                     quantity,
                     weightPerUnit: 1,
+                    unitPrice: updatedUnitPrice,
                     totalAmount: calculatedTotalSellingCost,
-                    outstanding: credit !== undefined ? credit : existingOrder.outstanding,
-                    creditAmount: credit !== undefined ? credit : existingOrder.creditAmount,
+                    ...(explicitCredit !== undefined
+                      ? {
+                          outstanding: explicitCredit,
+                          creditAmount: explicitCredit,
+                          paidAmount: updatedPaid,
+                        }
+                      : {}),
+                    expectedStockVersion: existingOrder.stockVersion,
                     notes: notesObj,
                   });
 

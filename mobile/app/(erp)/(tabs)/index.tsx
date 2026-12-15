@@ -7,7 +7,7 @@ import { ROLE_LABELS, hasPermission, NAV_ITEMS } from '../../../lib/constants';
 import { 
   Bell, Search, TrendingUp, AlertCircle, Clock, Package, 
   Users, ShoppingCart, Archive, Bus, Settings, Sparkles, CheckCircle2,
-  FileText, DollarSign, Info, Truck, Layers, TrendingDown, User
+  FileText, DollarSign, Info, Truck, Layers, TrendingDown, User, Plug
 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -278,6 +278,7 @@ export default function PremiumDashboard() {
       case 'person-outline': return <Users size={28} color="#8B5CF6" />;
       case 'stats-chart-outline': return <TrendingUp size={28} color={colors.textSecondary} />;
       case 'bulb-outline': return <Sparkles size={28} color="#D946EF" />;
+      case 'link-outline': return <Plug size={28} color="#10B981" />;
       case 'settings-outline': return <Settings size={28} color={colors.textSecondary} />;
       default: return <Package size={28} color="#4F8CFF" />;
     }
@@ -300,7 +301,9 @@ export default function PremiumDashboard() {
                 {getLucideIcon(mod.icon)}
               </View>
               <Text style={styles.moduleTitle}>{mod.title}</Text>
-              <Text style={styles.moduleDesc} numberOfLines={1}>Manage {mod.title.toLowerCase()}</Text>
+              <Text style={styles.moduleDesc} numberOfLines={1}>
+                {mod.title === 'AI Connectors' ? 'Connect ChatGPT & Claude' : `Manage ${mod.title.toLowerCase()}`}
+              </Text>
             </TouchableOpacity>
           ))}
         </View>

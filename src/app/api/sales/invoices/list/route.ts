@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse } from '@/lib/middleware-server';
+import { buildConsistentInvoiceSummary, round2 } from '@/lib/sales-pricing';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -60,38 +61,67 @@ export async function GET(req: NextRequest) {
     prisma.invoice.count({ where }),
   ]);
 
-  // Format data for the frontend table
-  const formattedData = data.map((inv: any) => ({
-    id: inv.id,
-    invoiceNumber: inv.invoiceNumber,
-    orderNumber: inv.order?.orderNumber,
-    customerName: inv.customer?.name,
-    customerAddress: inv.customer?.address,
-    customerPhone: inv.customer?.phone,
-    customerGst: inv.customer?.gstin,
-    ownerName: inv.customer?.ownerName,
-    invoiceDate: inv.invoiceDate,
-    dueDate: inv.dueDate,
-    gstAmount: inv.totalGst,
-    totalAmount: inv.totalAmount,
-    taxableAmount: inv.subtotal,
-    cgstTotal: inv.cgst,
-    sgstTotal: inv.sgst,
-    transportCharge: inv.transportCharge,
-    status: inv.status,
-    customer: inv.customer,
-    order: inv.order,
-    items: inv.order?.items?.map((item: any) => ({
-      name: item.product?.name,
-      hsn: item.product?.hsnCode || '34060010',
-      qty: item.quantity,
-      price: item.unitPrice,
-      taxable: item.taxableAmount || (item.quantity * item.unitPrice),
-      cgst: item.cgst,
-      sgst: item.sgst,
-      total: item.total || (item.taxableAmount || (item.quantity * item.unitPrice)) + (item.cgst || 0) + (item.sgst || 0)
-    })) || []
-  }));
+  // Format data for the frontend table using shared sales-pricing calculations
+  const formattedData = data.map((inv: any) => {
+    let parsedNotes: Record<string, any> = {};
+    if (inv.order?.notes && typeof inv.order.notes === 'string') {
+      try {
+        const p = JSON.parse(inv.order.notes);
+        if (p && typeof p === 'object') parsedNotes = p;
+      } catch {
+        parsedNotes = {};
+      }
+    } else if (inv.order?.notes && typeof inv.order.notes === 'object') {
+      parsedNotes = inv.order.notes;
+    }
+
+    const summary = inv.order ? buildConsistentInvoiceSummary(inv.order, parsedNotes) : null;
+    const summaryTaxable = summary
+      ? Math.max(0, round2(summary.subtotal - summary.discount))
+      : Number(inv.subtotal || 0);
+
+    return {
+      id: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      orderNumber: inv.order?.orderNumber,
+      customerName: inv.customer?.name,
+      customerAddress: inv.customer?.address,
+      customerPhone: inv.customer?.phone,
+      customerGst: inv.customer?.gstin,
+      ownerName: inv.customer?.ownerName,
+      invoiceDate: inv.invoiceDate,
+      dueDate: inv.dueDate,
+      gstAmount: summary ? summary.totalGst : inv.totalGst,
+      totalAmount: inv.totalAmount || summary?.grandTotal || 0,
+      taxableAmount: summary ? summaryTaxable : inv.subtotal,
+      cgstTotal: inv.cgst,
+      sgstTotal: inv.sgst,
+      transportCharge: summary ? summary.transportCharge : inv.transportCharge,
+      status: inv.status,
+      customer: inv.customer,
+      order: inv.order,
+      items: summary
+        ? summary.items.map((line: any, idx: number) => {
+            const rawItem = inv.order?.items?.[idx];
+            const gstAmt = Number(line.gstAmount || 0);
+            const cgst = round2(gstAmt / 2);
+            const sgst = round2(gstAmt - cgst);
+            return {
+              name: rawItem?.product?.name || line.description,
+              hsn: rawItem?.product?.hsnCode || '34060010',
+              qty: line.quantity,
+              price: line.rate,
+              discount: line.discount,
+              taxable: line.amount,
+              cgst,
+              sgst,
+              gstRate: line.gstRate,
+              total: round2(line.amount + gstAmt),
+            };
+          })
+        : [],
+    };
+  });
 
   return jsonResponse({
     data: formattedData,

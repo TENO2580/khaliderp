@@ -37,6 +37,7 @@ import {
 } from 'recharts';
 import useSWR from 'swr';
 import { cn } from '@/lib/utils';
+import StockAlertsDashboardWidget from '@/components/shared/StockAlertsDashboardWidget';
 
 const fetcher = (url: string) => api.get(url).then(res => res.data.data);
 
@@ -305,6 +306,9 @@ export default function DesktopDashboard() {
               subtitle="Today"
             />
           </div>
+
+          {/* Customer Stock Run-Out Reminders */}
+          <StockAlertsDashboardWidget />
 
           {/* Analytics Charts */}
           <div className="space-y-6">
