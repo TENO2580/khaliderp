@@ -66,6 +66,7 @@ export default function MobileReports() {
 
   const summary = reportData?.summary;
   const rows = reportData?.rows || [];
+  const productBreakdown = reportData?.productBreakdown || [];
 
   const SummaryCard = ({ title, value, icon: Icon, color = 'blue' }: { title: string; value: string | number; icon: any; color?: string }) => {
     const colorMap: Record<string, string> = {
@@ -90,12 +91,34 @@ export default function MobileReports() {
 
   const renderSalesReport = () => (
     <>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 mb-6">
         <SummaryCard title="Total Revenue" value={formatCurrency(summary?.totalRevenue || 0)} icon={DollarSign} color="emerald" />
         <SummaryCard title="Total Paid" value={formatCurrency(summary?.totalPaid || 0)} icon={CreditCard} color="blue" />
         <SummaryCard title="Outstanding" value={formatCurrency(summary?.totalOutstanding || 0)} icon={AlertTriangle} color="rose" />
+        <SummaryCard title="Total Sold (KG)" value={`${Number(summary?.totalSoldKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG`} icon={Package} color="amber" />
         <SummaryCard title="Total Orders" value={summary?.orderCount || 0} icon={Layers} color="purple" />
       </div>
+      {summary?.totalProducedKg !== undefined && (
+        <div className="mb-6 rounded-xl border border-amber-200/80 bg-amber-50/60 p-4 dark:border-amber-900/50 dark:bg-amber-950/20">
+          <div className="flex flex-col gap-1 text-xs font-semibold text-gray-700 dark:text-gray-200">
+            <span>Candle Stock Reconciliation</span>
+            <span className="font-mono text-[11px]">
+              Produced: <strong className="text-blue-600 dark:text-blue-400">{Number(summary?.totalProducedKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG</strong>
+              {' '}− Sold: <strong className="text-amber-600 dark:text-amber-400">{Number(summary?.totalSoldKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG</strong>
+              {' '}= Rem: <strong className="text-emerald-600 dark:text-emerald-400">{Number(summary?.remainingCandleKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG</strong>
+            </span>
+          </div>
+          {productBreakdown.length > 0 && (
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {productBreakdown.map((p: any) => (
+                <span key={p.product} className="rounded-lg border border-gray-200 bg-white px-2 py-0.5 text-[10px] font-medium text-gray-700 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300">
+                  {p.product}: <strong className="text-gray-900 dark:text-white">{Number(p.soldKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG</strong>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       <div className="space-y-4">
         {rows.map((r: any) => (
           <div key={r.id} className="bg-white dark:bg-gray-900 rounded-xl p-4 shadow-sm border border-gray-200 dark:border-gray-800">
@@ -106,7 +129,10 @@ export default function MobileReports() {
               </div>
               <span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-700 dark:bg-blue-950/40 dark:text-blue-400">{r.status}</span>
             </div>
-            <div className="text-xs text-gray-500 mb-3">{formatDate(r.date)}</div>
+            <div className="flex items-center justify-between text-xs text-gray-500 mb-3">
+              <span>{formatDate(r.date)}</span>
+              <span className="font-semibold text-gray-900 dark:text-white">Sold: {Number(r.weightKg || 0).toFixed(2)} KG</span>
+            </div>
             <div className="grid grid-cols-3 gap-2 border-t border-gray-100 dark:border-gray-800 pt-3">
               <div>
                 <p className="text-[10px] text-gray-500 uppercase">Amount</p>

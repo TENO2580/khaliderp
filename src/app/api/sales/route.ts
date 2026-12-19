@@ -2,7 +2,8 @@ import { NextRequest } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse, errorResponse } from '@/lib/middleware-server';
 import { NotificationService } from '@/lib/services/NotificationService';
-import { InventoryError, SalesStockService } from '@/lib/services/inventory';
+import { InventoryError, InventorySummaryService, SalesStockService, round2 } from '@/lib/services/inventory';
+import { getOrderNetWeightKg, summarizeSalesOrdersWeight } from '@/lib/sales-weight-summary';
 
 export const dynamic = 'force-dynamic';
 
@@ -48,7 +49,24 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  const [data, total] = await Promise.all([
+  const hasFilters = Object.keys(where).length > 0;
+  const summarySelect = {
+    status: true,
+    totalAmount: true,
+    paidAmount: true,
+    outstanding: true,
+    items: {
+      select: {
+        quantity: true,
+        returnedQty: true,
+        weightPerUnit: true,
+        totalWeightKg: true,
+        product: { select: { name: true, weightKg: true } },
+      },
+    },
+  } as const;
+
+  const [data, total, filteredOrdersForSummary, allOrdersForSummary, unifiedInventory] = await Promise.all([
     prisma.salesOrder.findMany({
       where,
       orderBy: { createdAt: 'desc' },
@@ -94,7 +112,7 @@ export async function GET(req: NextRequest) {
             gstAmount: true,
             amount: true,
             batchId: true,
-            product: { select: { name: true } },
+            product: { select: { name: true, weightKg: true } },
             batch: { select: { batchNumber: true } },
           },
         },
@@ -110,6 +128,9 @@ export async function GET(req: NextRequest) {
       },
     }),
     prisma.salesOrder.count({ where }),
+    prisma.salesOrder.findMany({ where, select: summarySelect }),
+    hasFilters ? prisma.salesOrder.findMany({ select: summarySelect }) : Promise.resolve(null),
+    InventorySummaryService.getSummary(prisma),
   ]);
 
   const dataWithBatches = data.map((order: any) => {
@@ -127,12 +148,31 @@ export async function GET(req: NextRequest) {
     const uniqueBatches = [...new Set(allocBatchNames.length > 0 ? allocBatchNames : itemBatchNames)] as string[];
     return {
       ...order,
+      netWeightKg: round2(getOrderNetWeightKg(order)),
       fifoBatches: uniqueBatches.length > 0 ? uniqueBatches.join(', ') : '-',
     };
   });
 
+  const filteredWeightSummary = summarizeSalesOrdersWeight(filteredOrdersForSummary);
+  const overallWeightSummary = allOrdersForSummary
+    ? summarizeSalesOrdersWeight(allOrdersForSummary)
+    : filteredWeightSummary;
+
   return jsonResponse({
     data: dataWithBatches,
+    summary: {
+      overallSoldKg: overallWeightSummary.totalSoldKg,
+      overallOrderCount: overallWeightSummary.totalOrders,
+      overallActiveOrderCount: overallWeightSummary.activeOrders,
+      overallRevenue: overallWeightSummary.totalRevenue,
+      filteredSoldKg: filteredWeightSummary.totalSoldKg,
+      filteredOrderCount: filteredWeightSummary.totalOrders,
+      filteredActiveOrderCount: filteredWeightSummary.activeOrders,
+      filteredRevenue: filteredWeightSummary.totalRevenue,
+      totalProducedKg: unifiedInventory.totals.totalProducedKg,
+      remainingCandleKg: unifiedInventory.totals.positiveBatchRemainingKg,
+      productBreakdown: filteredWeightSummary.productBreakdown,
+    },
     pagination: {
       page,
       limit,

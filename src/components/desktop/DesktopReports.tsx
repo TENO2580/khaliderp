@@ -66,6 +66,7 @@ export default function DesktopReports() {
 
   const summary = reportData?.summary;
   const rows = reportData?.rows || [];
+  const productBreakdown = reportData?.productBreakdown || [];
 
   const SummaryCard = ({ title, value, icon: Icon, color = 'blue' }: { title: string; value: string | number; icon: any; color?: string }) => {
     const colorMap: Record<string, string> = {
@@ -90,18 +91,41 @@ export default function DesktopReports() {
 
   const renderSalesReport = () => (
     <>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
         <SummaryCard title="Total Revenue" value={formatCurrency(summary?.totalRevenue || 0)} icon={DollarSign} color="emerald" />
         <SummaryCard title="Total Paid" value={formatCurrency(summary?.totalPaid || 0)} icon={CreditCard} color="blue" />
         <SummaryCard title="Outstanding" value={formatCurrency(summary?.totalOutstanding || 0)} icon={AlertTriangle} color="rose" />
+        <SummaryCard title="Total Sold (KG)" value={`${Number(summary?.totalSoldKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG`} icon={Package} color="amber" />
         <SummaryCard title="Total Orders" value={summary?.orderCount || 0} icon={Layers} color="purple" />
       </div>
+      {summary?.totalProducedKg !== undefined && (
+        <div className="mb-6 rounded-xl border border-amber-200/80 bg-amber-50/60 p-4 dark:border-amber-900/50 dark:bg-amber-950/20">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-gray-700 dark:text-gray-200">
+            <span>Candle Stock Reconciliation</span>
+            <span className="font-mono">
+              Batch Produced: <strong className="text-blue-600 dark:text-blue-400">{Number(summary?.totalProducedKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG</strong>
+              {' '}− Net Sold: <strong className="text-amber-600 dark:text-amber-400">{Number(summary?.totalSoldKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG</strong>
+              {' '}= Remaining: <strong className="text-emerald-600 dark:text-emerald-400">{Number(summary?.remainingCandleKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG</strong>
+            </span>
+          </div>
+          {productBreakdown.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {productBreakdown.map((p: any) => (
+                <span key={p.product} className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-700 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300">
+                  {p.product}: <strong className="text-gray-900 dark:text-white">{Number(p.soldKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG</strong>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       <table className="w-full text-left text-sm">
         <thead className="bg-gray-50 text-xs uppercase font-semibold text-gray-500 dark:bg-gray-950 dark:text-gray-400">
           <tr>
             <th className="px-4 py-3">Order #</th>
             <th className="px-4 py-3">Customer</th>
             <th className="px-4 py-3">Date</th>
+            <th className="px-4 py-3">Sold (KG)</th>
             <th className="px-4 py-3">Amount</th>
             <th className="px-4 py-3">Paid</th>
             <th className="px-4 py-3">Outstanding</th>
@@ -114,6 +138,7 @@ export default function DesktopReports() {
               <td className="px-4 py-3 font-mono text-xs font-bold text-blue-600 dark:text-blue-400">{r.orderNumber}</td>
               <td className="px-4 py-3 font-semibold text-gray-900 dark:text-white">{r.customer}</td>
               <td className="px-4 py-3 text-xs">{formatDate(r.date)}</td>
+              <td className="px-4 py-3 font-semibold text-gray-900 dark:text-white">{Number(r.weightKg || 0).toFixed(2)} KG</td>
               <td className="px-4 py-3 font-bold">{formatCurrency(r.amount)}</td>
               <td className="px-4 py-3 text-emerald-600 font-semibold">{formatCurrency(r.paid)}</td>
               <td className="px-4 py-3 text-rose-600 font-semibold">{formatCurrency(r.outstanding)}</td>

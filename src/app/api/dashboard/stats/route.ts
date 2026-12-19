@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse, errorResponse } from '@/lib/middleware-server';
 import { InventorySummaryService, round2 } from '@/lib/services/inventory';
+import { summarizeSalesOrdersWeight } from '@/lib/sales-weight-summary';
 
 export const dynamic = 'force-dynamic';
 
@@ -104,7 +105,7 @@ export async function GET(req: NextRequest) {
     const sixMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 5, 1);
 
     // Fetch unified inventory summary alongside period SQL KPIs in parallel
-    const [unifiedInventory, rawData]: [any, any] = await Promise.all([
+    const [unifiedInventory, rawData, periodWeightOrders]: [any, any, any] = await Promise.all([
       InventorySummaryService.getSummary(prisma),
       prisma.$queryRaw`
       SELECT 
@@ -126,7 +127,29 @@ export async function GET(req: NextRequest) {
         (SELECT COALESCE(SUM(("notes"::jsonb->>'profitAmt')::numeric), 0) FROM "sales_orders" WHERE "orderDate" >= ${todayStart} AND "orderDate" <= ${todayEnd} AND "notes" IS NOT NULL AND "notes" != '' AND "status" NOT IN ('CANCELLED', 'RETURNED')) as "todaysSalesMargin",
         (SELECT COALESCE(SUM(("notes"::jsonb->>'profitAmt')::numeric), 0) FROM "sales_orders" WHERE "orderDate" >= ${rangeStart} AND "orderDate" <= ${rangeEnd} AND "notes" IS NOT NULL AND "notes" != '' AND "status" NOT IN ('CANCELLED', 'RETURNED')) as "periodSalesMargin"
     `,
+      prisma.salesOrder.findMany({
+        where: { orderDate: { gte: rangeStart, lte: rangeEnd } },
+        select: {
+          status: true,
+          totalAmount: true,
+          paidAmount: true,
+          outstanding: true,
+          items: {
+            select: {
+              quantity: true,
+              returnedQty: true,
+              weightPerUnit: true,
+              totalWeightKg: true,
+              product: { select: { name: true, weightKg: true } },
+            },
+          },
+        },
+      }),
     ]);
+
+    const periodSoldKg = summarizeSalesOrdersWeight(periodWeightOrders).totalSoldKg;
+    const totalSoldKg = round2(unifiedInventory.totals.totalAttributedSalesKg);
+    const totalProducedKg = unifiedInventory.totals.totalProducedKg;
 
     const row = rawData[0];
     const todaysSales = Number(row.todaysSales || 0);
@@ -283,6 +306,9 @@ export async function GET(req: NextRequest) {
         grossMargin,
         currentWaxStock: round2(waxStock),
         finishedGoodsStock: round2(finishedGoodsStock),
+        totalSoldKg,
+        totalProducedKg,
+        periodSoldKg,
         signedFinishedGoodsStockKg: unifiedInventory.totals.signedNetCandleRemainingKg,
         positiveBatchRemainingKg: unifiedInventory.totals.positiveBatchRemainingKg,
         negativeBatchDiscrepancyKg: unifiedInventory.totals.negativeBatchDiscrepancyKg,

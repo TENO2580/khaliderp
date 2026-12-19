@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse, errorResponse } from '@/lib/middleware-server';
 import { InventorySummaryService, round2 } from '@/lib/services/inventory';
+import { getOrderNetWeightKg, summarizeSalesOrdersWeight } from '@/lib/sales-weight-summary';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,22 +17,51 @@ export async function GET(req: NextRequest) {
   try {
     switch (type) {
       case 'sales': {
-        const orders = await prisma.salesOrder.findMany({
-          orderBy: { orderDate: 'desc' },
-          select: { id: true, orderNumber: true, orderDate: true, totalAmount: true, paidAmount: true, outstanding: true, status: true, paymentStatus: true, customer: { select: { name: true } } },
-          take: 100,
-        });
-        const totalRevenue = orders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
-        const totalPaid = orders.reduce((s, o) => s + Number(o.paidAmount || 0), 0);
-        const totalOutstanding = orders.reduce((s, o) => s + Number(o.outstanding || 0), 0);
-        const orderCount = orders.length;
+        const [orders, unifiedInventory] = await Promise.all([
+          prisma.salesOrder.findMany({
+            orderBy: { orderDate: 'desc' },
+            select: {
+              id: true,
+              orderNumber: true,
+              orderDate: true,
+              totalAmount: true,
+              paidAmount: true,
+              outstanding: true,
+              status: true,
+              paymentStatus: true,
+              customer: { select: { name: true } },
+              items: {
+                select: {
+                  quantity: true,
+                  returnedQty: true,
+                  weightPerUnit: true,
+                  totalWeightKg: true,
+                  product: { select: { name: true, weightKg: true } },
+                },
+              },
+            },
+          }),
+          InventorySummaryService.getSummary(prisma),
+        ]);
+        const weightSummary = summarizeSalesOrdersWeight(orders);
         return jsonResponse({
-          summary: { totalRevenue, totalPaid, totalOutstanding, orderCount },
+          summary: {
+            totalRevenue: weightSummary.totalRevenue,
+            totalPaid: weightSummary.totalPaid,
+            totalOutstanding: weightSummary.totalOutstanding,
+            orderCount: weightSummary.totalOrders,
+            activeOrderCount: weightSummary.activeOrders,
+            totalSoldKg: weightSummary.totalSoldKg,
+            totalProducedKg: unifiedInventory.totals.totalProducedKg,
+            remainingCandleKg: unifiedInventory.totals.positiveBatchRemainingKg,
+          },
+          productBreakdown: weightSummary.productBreakdown,
           rows: orders.map((o) => ({
             id: o.id,
             orderNumber: o.orderNumber,
             customer: o.customer?.name || 'N/A',
             date: o.orderDate,
+            weightKg: round2(getOrderNetWeightKg(o)),
             amount: Number(o.totalAmount || 0),
             paid: Number(o.paidAmount || 0),
             outstanding: Number(o.outstanding || 0),
@@ -46,7 +76,6 @@ export async function GET(req: NextRequest) {
           prisma.customer.findMany({
             select: { id: true, customerId: true, name: true, phone: true, type: true, status: true, outstanding: true, salesOrders: { select: { totalAmount: true } } },
             orderBy: { name: 'asc' },
-            take: 100, // Limit to prevent massive database egress
           }),
           prisma.customer.count({ where: { status: 'ACTIVE' } }),
           prisma.customer.count({ where: { status: 'LEAD' } }),
@@ -123,7 +152,6 @@ export async function GET(req: NextRequest) {
         const [unified, rawMaterials] = await Promise.all([
           InventorySummaryService.getSummary(prisma),
           prisma.rawMaterial.findMany({
-            take: 100,
             orderBy: { name: 'asc' },
             select: { name: true, currentStock: true, unit: true, unitCost: true, reorderLevel: true },
           }),
@@ -206,7 +234,6 @@ export async function GET(req: NextRequest) {
               batch: { select: { batchNumber: true } },
               operator: { select: { name: true } },
             },
-            take: 100,
           }),
         ]);
         const totalQty = productions.reduce((s, p) => s + Number(p.quantityProduced || 0), 0);
@@ -243,7 +270,6 @@ export async function GET(req: NextRequest) {
         const invoices = await prisma.invoice.findMany({
           orderBy: { invoiceDate: 'desc' },
           select: { id: true, invoiceNumber: true, invoiceDate: true, totalAmount: true, totalGst: true, cgst: true, sgst: true, igst: true, customer: { select: { name: true } } },
-          take: 100,
         });
         const totalTaxable = invoices.reduce((s, i) => s + ((Number(i.totalAmount || 0) - Number(Number(i.totalGst || 0) || 0))), 0);
         const totalCgst = invoices.reduce((s, i) => s + Number(i.cgst || 0), 0);

@@ -250,6 +250,14 @@ export default function DesktopDashboard() {
               value={`${formatNumber(kpis?.finishedGoodsStock || 0)} KG`}
               icon={Package}
               color="blue"
+              subtitle={`Sold: ${formatNumber(kpis?.totalSoldKg || 0)} | Prod: ${formatNumber(kpis?.totalProducedKg || 0)} KG`}
+            />
+            <KPICard
+              title="Total Candles Sold"
+              value={`${formatNumber(kpis?.totalSoldKg || 0)} KG`}
+              icon={Package}
+              color="emerald"
+              subtitle={`${formatNumber(kpis?.periodSoldKg || 0)} KG in ${periodLabel}`}
             />
 
             <KPICard

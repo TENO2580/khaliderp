@@ -70,6 +70,7 @@ export default function ReportsScreen() {
         { key: 'orderNumber', title: 'Order #', width: 120, render: (item) => <Text style={[styles.cellText, {color: '#2996A8', fontWeight: 'bold'}]}>{item.orderNumber}</Text> },
         { key: 'customer', title: 'Customer', width: 150, render: (item) => <Text style={[styles.cellText, {fontWeight: 'bold'}]} numberOfLines={1}>{item.customer}</Text> },
         { key: 'date', title: 'Date', width: 100, render: (item) => <Text style={styles.cellText}>{formatDate(item.date)}</Text> },
+        { key: 'weightKg', title: 'Sold (KG)', width: 95, render: (item) => <Text style={[styles.cellText, {fontWeight: 'bold'}]}>{Number(item.weightKg || 0).toFixed(2)} KG</Text> },
         { key: 'amount', title: 'Amount', width: 100, render: (item) => <Text style={styles.cellText}>₹{item.amount?.toLocaleString()}</Text> },
         { key: 'paid', title: 'Paid', width: 100, render: (item) => <Text style={[styles.cellText, {color: '#10B981'}]}>₹{item.paid?.toLocaleString()}</Text> },
         { key: 'outstanding', title: 'Outstanding', width: 100, render: (item) => <Text style={[styles.cellText, {color: item.outstanding > 0 ? '#EF4444' : colors.textSecondary}]}>₹{item.outstanding?.toLocaleString()}</Text> },
@@ -131,8 +132,10 @@ export default function ReportsScreen() {
 
     const formatVal = (v: any, key: string) => {
       if (typeof v === 'number') {
-        if (key.toLowerCase().includes('count') || key.toLowerCase().includes('totalproductions')) return v.toString();
-        if (key.toLowerCase().includes('margin') || key.toLowerCase().includes('percentage')) return v.toFixed(2) + '%';
+        const lower = key.toLowerCase();
+        if (lower.includes('kg')) return `${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG`;
+        if (lower.includes('count') || lower.includes('totalproductions')) return v.toString();
+        if (lower.includes('margin') || lower.includes('percentage')) return v.toFixed(2) + '%';
         return '₹' + v.toLocaleString();
       }
       return v;
@@ -143,6 +146,7 @@ export default function ReportsScreen() {
     };
 
     for (const [key, value] of Object.entries(s)) {
+      if (typeof value === 'object' && value !== null) continue;
       cards.push(
         <View key={key} style={styles.summaryCard}>
           <Text style={styles.summaryTitle}>{formatKey(key)}</Text>

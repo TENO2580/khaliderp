@@ -71,6 +71,7 @@ export default function SalesScreen() {
   const colors = useThemeStore((state) => state.getColors());
   const styles = getStyles(colors);
   const [orders, setOrders] = useState<Order[]>(getCachedData('sales') || []);
+  const [salesSummary, setSalesSummary] = useState<any>(getCachedData('sales_summary') || null);
   const [invoices, setInvoices] = useState<any[]>(getCachedData('sales_invoices') || []);
   const [activeTab, setActiveTab] = useState<'orders' | 'invoices'>('orders');
   const [page, setPage] = useState(1);
@@ -425,6 +426,10 @@ export default function SalesScreen() {
       const ordersList = salesRes.data.data?.data || salesRes.data.data || [];
       setOrders(ordersList);
       setCachedData('sales', ordersList);
+      if (salesRes.data.data?.summary) {
+        setSalesSummary(salesRes.data.data.summary);
+        setCachedData('sales_summary', salesRes.data.data.summary);
+      }
       setTotalPages(salesRes.data.data?.pagination?.totalPages || 1);
       
       const invData = invRes.data.data || invRes.data;
@@ -795,9 +800,18 @@ export default function SalesScreen() {
     },
     { key: 'customer', title: 'Customer', width: 140, render: (item) => <Text style={[styles.cellText, {fontWeight: 'bold'}]} numberOfLines={1}>{item.customer?.name || 'Unknown'}</Text> },
     { key: 'orderDate', title: 'Order Date', width: 100, render: (item) => <Text style={styles.cellText}>{formatDate(item.orderDate)}</Text> },
-    { key: 'quantity', title: 'Qty (KG)', width: 80, render: (item) => {
-        const qty = item.items?.reduce((sum: number, i: any) => sum + i.quantity, 0) || 0;
-        return <Text style={styles.cellText}>{qty.toFixed(2)}</Text>;
+    { key: 'quantity', title: 'Sold (KG)', width: 90, render: (item: any) => {
+        const netKg = item.netWeightKg != null
+          ? Number(item.netWeightKg)
+          : item.items?.reduce((sum: number, i: any) => {
+              const q = Number(i.quantity || 0);
+              const ret = Number(i.returnedQty || 0);
+              const netQ = Math.max(0, q - ret);
+              if (q <= 0 || netQ <= 0) return sum;
+              const grossKg = i.totalWeightKg != null ? Number(i.totalWeightKg) : q * Number(i.weightPerUnit || 1);
+              return sum + grossKg * (netQ / q);
+            }, 0) || 0;
+        return <Text style={[styles.cellText, { fontWeight: '600' }]}>{netKg.toFixed(2)} KG</Text>;
       }
     },
     { key: 'totalAmount', title: 'Total Amount', width: 120, render: (item) => <Text style={styles.cellText}>₹{item.totalAmount?.toLocaleString()}</Text> },
@@ -922,6 +936,27 @@ export default function SalesScreen() {
           </TouchableOpacity>
         </View>
       </View>
+
+      {activeTab === 'orders' && salesSummary && (
+        <View style={{ paddingHorizontal: 16, paddingBottom: 10 }}>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1, backgroundColor: colors.surface, borderRadius: 10, padding: 10, borderWidth: 1, borderColor: '#F59E0B40' }}>
+              <Text style={{ fontSize: 10, fontWeight: '700', color: '#F59E0B', textTransform: 'uppercase' }}>Total Sold</Text>
+              <Text style={{ fontSize: 14, fontWeight: 'bold', color: colors.text, marginTop: 2 }}>
+                {Number(salesSummary.overallSoldKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG
+              </Text>
+              <Text style={{ fontSize: 10, color: colors.textSecondary }}>{salesSummary.overallActiveOrderCount || 0} orders</Text>
+            </View>
+            <View style={{ flex: 1, backgroundColor: colors.surface, borderRadius: 10, padding: 10, borderWidth: 1, borderColor: '#3B82F640' }}>
+              <Text style={{ fontSize: 10, fontWeight: '700', color: '#3B82F6', textTransform: 'uppercase' }}>Produced</Text>
+              <Text style={{ fontSize: 14, fontWeight: 'bold', color: colors.text, marginTop: 2 }}>
+                {Number(salesSummary.totalProducedKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG
+              </Text>
+              <Text style={{ fontSize: 10, color: colors.textSecondary }}>Rem: {Number(salesSummary.remainingCandleKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG</Text>
+            </View>
+          </View>
+        </View>
+      )}
 
       <View style={styles.tableWrapper}>
         {isInteracting || (loading && !refreshing) ? (

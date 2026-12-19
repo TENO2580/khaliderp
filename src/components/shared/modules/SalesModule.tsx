@@ -90,8 +90,10 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
   const { data: batchesRes } = useSWR('/production/batches', fetcher);
 
   const orders = salesRes?.data || [];
+  const salesSummary = salesRes?.summary;
   const totalPages = salesRes?.pagination?.totalPages || 1;
   const totalItems = salesRes?.pagination?.total || 0;
+  const hasActiveFilter = Boolean(search || statusFilter || startDate || endDate);
   
   const customers = customersRes?.data || [];
   const products = productsRes?.products || [];
@@ -716,7 +718,8 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
       header: 'Quantity (KG)',
       cell: (o) => {
         const data = parseNotes(o.notes);
-        return <span className="text-sm text-gray-900 dark:text-gray-100">{data.totalWeightKg ? data.totalWeightKg.toFixed(2) : '-'}</span>;
+        const kg = o.netWeightKg != null ? Number(o.netWeightKg) : (data.totalWeightKg ? Number(data.totalWeightKg) : 0);
+        return <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{kg > 0 ? `${kg.toFixed(2)} KG` : '-'}</span>;
       },
     },
     {
@@ -952,6 +955,49 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
           isUnlocked={mobileUnlocked}
           pendingEditCount={mobilePendingCount}
         />
+      )}
+
+      {salesSummary && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-xl border border-amber-200/80 bg-amber-50/60 p-3.5 dark:border-amber-900/50 dark:bg-amber-950/20">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+              {hasActiveFilter ? 'Filtered Sold KG' : 'Total Sold KG'}
+            </p>
+            <p className="mt-1 text-lg font-bold text-gray-900 dark:text-white">
+              {Number((hasActiveFilter ? salesSummary.filteredSoldKg : salesSummary.overallSoldKg) || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG
+            </p>
+            <p className="text-[11px] text-gray-500 dark:text-gray-400">
+              {hasActiveFilter
+                ? `All orders: ${Number(salesSummary.overallSoldKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG (${salesSummary.overallActiveOrderCount} orders)`
+                : `Across ${salesSummary.overallActiveOrderCount || 0} active orders`}
+            </p>
+          </div>
+          <div className="rounded-xl border border-blue-200/80 bg-blue-50/60 p-3.5 dark:border-blue-900/50 dark:bg-blue-950/20">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">Batch Produced</p>
+            <p className="mt-1 text-lg font-bold text-gray-900 dark:text-white">
+              {Number(salesSummary.totalProducedKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG
+            </p>
+            <p className="text-[11px] text-gray-500 dark:text-gray-400">Verified candle batches</p>
+          </div>
+          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-3.5 dark:border-emerald-900/50 dark:bg-emerald-950/20">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">Candle Remaining</p>
+            <p className="mt-1 text-lg font-bold text-gray-900 dark:text-white">
+              {Number(salesSummary.remainingCandleKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG
+            </p>
+            <p className="text-[11px] text-gray-500 dark:text-gray-400">Produced − Net Sold</p>
+          </div>
+          <div className="rounded-xl border border-gray-200/80 bg-white p-3.5 dark:border-gray-800 dark:bg-gray-900">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+              {hasActiveFilter ? 'Filtered Revenue' : 'Total Sales Revenue'}
+            </p>
+            <p className="mt-1 text-lg font-bold text-gray-900 dark:text-white">
+              {formatCurrency((hasActiveFilter ? salesSummary.filteredRevenue : salesSummary.overallRevenue) || 0)}
+            </p>
+            <p className="text-[11px] text-gray-500 dark:text-gray-400">
+              {hasActiveFilter ? `${salesSummary.filteredActiveOrderCount || 0} matching orders` : `All ${salesSummary.overallOrderCount || 0} sales orders`}
+            </p>
+          </div>
+        </div>
       )}
 
       {(!isMobile || viewMode === 'table') ? (
