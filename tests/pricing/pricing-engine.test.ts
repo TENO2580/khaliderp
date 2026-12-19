@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { NextRequest } from 'next/server';
+import jwt from 'jsonwebtoken';
 import prisma from '@/lib/db';
+import { GET as getPricing } from '@/app/api/pricing/route';
+import { InventorySummaryService, round2 } from '@/lib/services/inventory';
 import {
   calculateProductPricing,
+  computeBulkPricingSummary,
   computeGlobalCostPerKg,
   type GlobalCostingProfile,
 } from '@/lib/pricing-engine';
@@ -323,5 +328,60 @@ describe('Dynamic Pricing Engine (Q1-A, Q2-A, Q3-B)', () => {
       expect(Math.abs(product.totalProdCost - expected.totalProdCost)).toBeLessThan(0.0001);
       expect(Math.abs(product.marginAmt - expected.marginAmt)).toBeLessThan(0.0001);
     }
+  }, 20000);
+
+  it('computes bulk 1 KG profit margin (₹ and %) accurately with and without packaging overhead', () => {
+    const zeroPkg = computeBulkPricingSummary({
+      waxCost: 158,
+      otherMaterials: 1,
+      labourCost: 4,
+      electricityCost: 0,
+      energyCost: 1,
+      transportCost: 2,
+      packagingOverhead: 0,
+      sellingPrice: 190,
+    });
+    expect(zeroPkg.baseCostPerKg).toBe(166);
+    expect(zeroPkg.bulkTotalCostPerKg).toBe(166);
+    expect(zeroPkg.bulkMarginAmtPerKg).toBe(24);
+    expect(zeroPkg.bulkMarginPct).toBe(12.6316);
+
+    const withPkg = computeBulkPricingSummary({
+      ...BASE_PROFILE,
+      sellingPrice: 195,
+    });
+    expect(withPkg.baseCostPerKg).toBe(167);
+    expect(withPkg.bulkTotalCostPerKg).toBe(177);
+    expect(withPkg.bulkMarginAmtPerKg).toBe(18);
+    expect(withPkg.bulkMarginPct).toBe(9.2308);
+  });
+
+  it('GET /api/pricing returns live stockSummary matching InventorySummaryService instead of hardcoded placeholders', async () => {
+    const admin = await prisma.user.findFirst({
+      where: { isActive: true, role: { in: ['SUPER_ADMIN', 'ADMIN'] } },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(admin).not.toBeNull();
+    if (!admin) return;
+
+    const secret = process.env.JWT_SECRET || 'tripidio-jwt-secret-key-change-in-production-2026';
+    const token = jwt.sign(
+      { userId: admin.id, email: admin.email, role: admin.role },
+      secret,
+      { expiresIn: '5m' }
+    );
+
+    const [pricingRes, summary] = await Promise.all([
+      getPricing(new NextRequest('http://localhost/api/pricing', { headers: { Authorization: `Bearer ${token}` } })),
+      InventorySummaryService.getSummary(prisma),
+    ]);
+
+    expect(pricingRes.status).toBe(200);
+    const json = await pricingRes.json();
+    expect(json.data.stockSummary).toBeDefined();
+    expect(json.data.stockSummary.waxStockKg).toBe(round2(summary.totals.batchWaxStockKg));
+    expect(json.data.stockSummary.candleStockKg).toBe(round2(summary.totals.positiveBatchRemainingKg));
+    expect(json.data.stockSummary.totalProducedKg).toBe(round2(summary.totals.totalProducedKg));
+    expect(json.data.stockSummary.totalSoldKg).toBe(round2(summary.totals.totalAttributedSalesKg));
   }, 20000);
 });

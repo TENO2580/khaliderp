@@ -39,6 +39,31 @@ export function computeGlobalCostPerKg(globalProfile: GlobalCostingProfile): num
 }
 
 /**
+ * Computes bulk 1 KG selling economics (includes Pkg. Overhead per KG when set,
+ * using Margin % = (Bulk Profit / Bulk Selling Price) * 100 to match Dynamic Products).
+ */
+export function computeBulkPricingSummary(
+  globalProfile: GlobalCostingProfile & { sellingPrice?: number | null }
+) {
+  const baseCostPerKg = computeGlobalCostPerKg(globalProfile);
+  const packagingOverheadPerKg = Math.max(0, Number(globalProfile.packagingOverhead) || 0);
+  const bulkTotalCostPerKg = round4(baseCostPerKg + packagingOverheadPerKg);
+  const bulkSellingPricePerKg = Number(globalProfile.sellingPrice) || 0;
+  const bulkMarginAmtPerKg = round4(bulkSellingPricePerKg - bulkTotalCostPerKg);
+  const bulkMarginPct =
+    bulkSellingPricePerKg > 0 ? round4((bulkMarginAmtPerKg / bulkSellingPricePerKg) * 100) : 0;
+
+  return {
+    baseCostPerKg,
+    packagingOverheadPerKg,
+    bulkTotalCostPerKg,
+    bulkSellingPricePerKg,
+    bulkMarginAmtPerKg,
+    bulkMarginPct,
+  };
+}
+
+/**
  * Reusable Calculation Service for Dynamic Product Pricing.
  * - Dynamic mode (default when prodCostPerUnit is empty/null):
  *   totalProdCost = (weightKg * qty * globalCostPerKg) + (extraPackagingCost * qty)

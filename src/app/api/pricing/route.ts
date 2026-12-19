@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse, errorResponse } from '@/lib/middleware-server';
 import { calculateProductPricing } from '@/lib/pricing-engine';
+import { InventorySummaryService, round2 } from '@/lib/services/inventory';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,9 +23,14 @@ export async function GET(req: NextRequest) {
   if (error) return error;
 
   try {
-    let profile = await prisma.costingProfile.findFirst({
-      orderBy: { updatedAt: 'desc' },
-    });
+    const [existingProfile, inventorySummary] = await Promise.all([
+      prisma.costingProfile.findFirst({
+        orderBy: { updatedAt: 'desc' },
+      }),
+      InventorySummaryService.getSummary(prisma),
+    ]);
+
+    let profile = existingProfile;
 
     // Seed if none exists
     if (!profile) {
@@ -33,7 +39,20 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    return jsonResponse(profile, 200, 'Pricing profile fetched');
+    return jsonResponse(
+      {
+        ...profile,
+        stockSummary: {
+          waxStockKg: round2(inventorySummary.totals.batchWaxStockKg),
+          candleStockKg: round2(inventorySummary.totals.positiveBatchRemainingKg),
+          totalProducedKg: round2(inventorySummary.totals.totalProducedKg),
+          totalSoldKg: round2(inventorySummary.totals.totalAttributedSalesKg),
+          rawMaterialWaxStockKg: round2(inventorySummary.totals.rawMaterialWaxStockKg),
+        },
+      },
+      200,
+      'Pricing profile fetched'
+    );
   } catch (err: any) {
     return errorResponse(err.message || 'Failed to fetch pricing profile', 500);
   }

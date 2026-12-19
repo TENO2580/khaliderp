@@ -72,7 +72,9 @@ export default function PricingScreen() {
     (Number(profile.transportCost) || 0) : 0;
 
   const sellingPricePerKg = profile ? (Number(profile.sellingPrice) || 0) : 0;
-  const profitMarginPerKg = sellingPricePerKg - totalCostPerKg;
+  const pkgOverheadPerKg = profile ? Math.max(0, Number(profile.packagingOverhead) || 0) : 0;
+  const bulkTotalCostPerKg = totalCostPerKg + pkgOverheadPerKg;
+  const profitMarginPerKg = sellingPricePerKg - bulkTotalCostPerKg;
   const profitMarginPercent = sellingPricePerKg > 0 ? (profitMarginPerKg / sellingPricePerKg) * 100 : 0;
 
   return (
@@ -161,6 +163,13 @@ export default function PricingScreen() {
               />
             </View>
             
+            {pkgOverheadPerKg > 0 && (
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Bulk Cost (incl. Pkg)/KG</Text>
+                <Text style={styles.summaryValue}>₹{bulkTotalCostPerKg.toFixed(2)}</Text>
+              </View>
+            )}
+
             <View style={[styles.summaryRow, { borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 12, marginTop: 12 }]}>
               <Text style={[styles.summaryLabel, { color: colors.text, fontWeight: 'bold' }]}>Profit Margin/KG</Text>
               <Text style={[styles.summaryValue, { color: profitMarginPerKg >= 0 ? '#10B981' : colors.danger }]}>
@@ -168,6 +177,20 @@ export default function PricingScreen() {
               </Text>
             </View>
           </View>
+
+          {profile.stockSummary && (
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Live Stock Level Summary</Text>
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Wax Stock (Raw)</Text>
+                <Text style={styles.summaryValue}>{Number(profile.stockSummary.waxStockKg || 0).toFixed(2)} KG</Text>
+              </View>
+              <View style={[styles.summaryRow, { marginBottom: 0 }]}>
+                <Text style={styles.summaryLabel}>Candle Stock (Finished)</Text>
+                <Text style={styles.summaryValue}>{Number(profile.stockSummary.candleStockKg || 0).toFixed(2)} KG</Text>
+              </View>
+            </View>
+          )}
 
           {profile.caseVariants && profile.caseVariants.length > 0 && (
             <View style={styles.card}>

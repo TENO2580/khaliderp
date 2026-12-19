@@ -5,11 +5,12 @@ import { Scale, Package, Battery, Save, Search, Plus, Edit, Trash2 } from 'lucid
 import { toast } from 'sonner';
 import Link from 'next/link';
 import api from '@/lib/api';
-import { calculateProductPricing, computeGlobalCostPerKg } from '@/lib/pricing-engine';
+import { calculateProductPricing, computeBulkPricingSummary, computeGlobalCostPerKg } from '@/lib/pricing-engine';
 
 export default function DesktopPricing() {
   const [profile, setProfile] = useState<any>(null);
   const [savedProfile, setSavedProfile] = useState<any>(null);
+  const [stockSummary, setStockSummary] = useState<any>(null);
   const [products, setProducts] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -41,8 +42,10 @@ export default function DesktopPricing() {
         api.get('/products?limit=100') // Fetching all for now
       ]);
       
-      setProfile(profileRes.data.data);
-      setSavedProfile(profileRes.data.data);
+      const { stockSummary: liveStock, ...profileData } = profileRes.data.data || {};
+      setProfile(profileData);
+      setSavedProfile(profileData);
+      if (liveStock) setStockSummary(liveStock);
       setProducts(productsRes.data.data.products);
     } catch (error) {
       toast.error('Failed to fetch pricing data');
@@ -99,7 +102,8 @@ export default function DesktopPricing() {
     );
   }
 
-  const totalCostPerKg = computeGlobalCostPerKg(profile);
+  const bulkPricing = computeBulkPricingSummary(profile);
+  const totalCostPerKg = bulkPricing.baseCostPerKg;
 
   const isDirty = savedProfile && [
     'waxCost',
@@ -206,6 +210,22 @@ export default function DesktopPricing() {
                   <span className="text-sm font-semibold text-gray-700 dark:text-gray-300">Bulk Selling Price/KG</span>
                   <input type="number" step="any" value={profile.sellingPrice} onChange={(e) => handleBaseCostChange('sellingPrice', e.target.value)} className="w-24 text-right font-bold rounded-xl border border-gray-200 p-1.5 text-sm dark:border-gray-800 dark:bg-gray-950" />
                 </div>
+                {bulkPricing.packagingOverheadPerKg > 0 && (
+                  <div className="flex justify-between items-center py-1 text-xs text-gray-500 dark:text-gray-400">
+                    <span>Bulk Cost (incl. ₹{bulkPricing.packagingOverheadPerKg.toFixed(2)} Pkg)</span>
+                    <span className="font-semibold text-gray-700 dark:text-gray-200">₹{bulkPricing.bulkTotalCostPerKg.toFixed(2)}</span>
+                  </div>
+                )}
+                <div className="mt-2 flex justify-between items-center rounded-xl border border-gray-100 bg-gray-50/80 px-3 py-2.5 dark:border-gray-800 dark:bg-gray-950/60">
+                  <div>
+                    <span className="block text-xs font-bold uppercase tracking-wide text-gray-600 dark:text-gray-300">Bulk Profit Margin</span>
+                    <span className="text-[10px] text-gray-400">Based on selling price/KG</span>
+                  </div>
+                  <div className={`text-right font-bold ${bulkPricing.bulkMarginAmtPerKg >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                    <div className="text-sm">₹{bulkPricing.bulkMarginAmtPerKg.toFixed(2)}/KG</div>
+                    <div className="text-xs">{bulkPricing.bulkMarginPct.toFixed(2)}%</div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -217,12 +237,22 @@ export default function DesktopPricing() {
             </h2>
             <div className="space-y-4">
               <div className="flex justify-between items-center">
-                <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Wax Stock (Raw)</span>
-                <span className="text-base font-bold text-gray-900 dark:text-white">1425.00 KG</span>
+                <div>
+                  <span className="block text-sm font-medium text-gray-700 dark:text-gray-300">Wax Stock (Raw)</span>
+                  <span className="text-[11px] text-gray-500 dark:text-gray-400">Active batches remaining</span>
+                </div>
+                <span className="text-base font-bold text-gray-900 dark:text-white">{Number(stockSummary?.waxStockKg ?? 0).toFixed(2)} KG</span>
               </div>
               <div className="flex justify-between items-center">
-                <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Candle Stock (Finished)</span>
-                <span className="text-base font-bold text-gray-900 dark:text-white">44.30 KG</span>
+                <div>
+                  <span className="block text-sm font-medium text-gray-700 dark:text-gray-300">Candle Stock (Finished)</span>
+                  {stockSummary && (
+                    <span className="text-[11px] text-gray-500 dark:text-gray-400">
+                      Prod: {Number(stockSummary.totalProducedKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} | Sold: {Number(stockSummary.totalSoldKg || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} KG
+                    </span>
+                  )}
+                </div>
+                <span className="text-base font-bold text-gray-900 dark:text-white">{Number(stockSummary?.candleStockKg ?? 0).toFixed(2)} KG</span>
               </div>
             </div>
           </div>
