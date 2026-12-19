@@ -67,6 +67,7 @@ export default function DesktopReports() {
   const summary = reportData?.summary;
   const rows = reportData?.rows || [];
   const productBreakdown = reportData?.productBreakdown || [];
+  const profitMeta = reportData?.profitMeta;
 
   const SummaryCard = ({ title, value, icon: Icon, color = 'blue' }: { title: string; value: string | number; icon: any; color?: string }) => {
     const colorMap: Record<string, string> = {
@@ -198,6 +199,12 @@ export default function DesktopReports() {
         <SummaryCard title="Net Profit" value={formatCurrency(summary?.netProfit || 0)} icon={TrendingUp} color={summary?.netProfit >= 0 ? 'emerald' : 'rose'} />
         <SummaryCard title="Gross Margin" value={`${(summary?.grossMargin || 0).toFixed(1)}%`} icon={BarChart3} color="purple" />
       </div>
+      {profitMeta && (
+        <div className="mb-6 rounded-xl border border-blue-200/80 bg-blue-50/60 p-4 text-xs text-gray-700 dark:border-blue-900/50 dark:bg-blue-950/20 dark:text-gray-300">
+          <span className="font-semibold text-blue-700 dark:text-blue-400">Sold-Order Profit Method:</span>{' '}
+          Gross &amp; Net Profit use the actual Cost of Goods Sold on delivered/active sales orders ({formatCurrency(summary?.productionCost || 0)}), matching Dashboard Net Profit. Total factory production ledger spend ({formatCurrency(profitMeta.factoryProductionSpend || 0)}) also includes unsold candle stock and unverified production runs.
+        </div>
+      )}
       <table className="w-full text-left text-sm">
         <thead className="bg-gray-50 text-xs uppercase font-semibold text-gray-500 dark:bg-gray-950 dark:text-gray-400">
           <tr>

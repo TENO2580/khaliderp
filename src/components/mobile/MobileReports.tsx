@@ -67,6 +67,7 @@ export default function MobileReports() {
   const summary = reportData?.summary;
   const rows = reportData?.rows || [];
   const productBreakdown = reportData?.productBreakdown || [];
+  const profitMeta = reportData?.profitMeta;
 
   const SummaryCard = ({ title, value, icon: Icon, color = 'blue' }: { title: string; value: string | number; icon: any; color?: string }) => {
     const colorMap: Record<string, string> = {
@@ -201,6 +202,12 @@ export default function MobileReports() {
         <SummaryCard title="Net Profit" value={formatCurrency(summary?.netProfit || 0)} icon={TrendingUp} color={summary?.netProfit >= 0 ? 'emerald' : 'rose'} />
         <SummaryCard title="Gross Margin" value={`${(summary?.grossMargin || 0).toFixed(1)}%`} icon={BarChart3} color="purple" />
       </div>
+      {profitMeta && (
+        <div className="mb-6 rounded-xl border border-blue-200/80 bg-blue-50/60 p-4 text-xs text-gray-700 dark:border-blue-900/50 dark:bg-blue-950/20 dark:text-gray-300">
+          <span className="font-semibold text-blue-700 dark:text-blue-400">Sold-Order Profit Method:</span>{' '}
+          COGS is computed from active sales orders ({formatCurrency(summary?.productionCost || 0)}), matching Dashboard Net Profit. Total factory production spend ({formatCurrency(profitMeta.factoryProductionSpend || 0)}) includes unsold inventory.
+        </div>
+      )}
       <div className="space-y-4">
         {rows.map((r: any, i: number) => (
           <div key={i} className="bg-white dark:bg-gray-900 rounded-xl p-4 shadow-sm border border-gray-200 dark:border-gray-800 flex justify-between items-center">

@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import {
   getItemNetWeightKg,
   getOrderNetWeightKg,
+  summarizeProfitAndMargin,
   summarizeSalesOrdersWeight,
 } from '@/lib/sales-weight-summary';
 
@@ -24,6 +25,10 @@ const mockPrisma = vi.hoisted(() => ({
   },
   production: {
     findMany: vi.fn(),
+    aggregate: vi.fn(),
+  },
+  expense: {
+    aggregate: vi.fn(),
   },
   invoice: {
     findMany: vi.fn(),
@@ -289,5 +294,62 @@ describe('Sales Weight Aggregation & Unlimited Reports', () => {
     expect(json.data.summary.overallSoldKg).toBe(11.44);
     expect(json.data.summary.totalProducedKg).toBe(6150);
     expect(json.data.summary.remainingCandleKg).toBe(911.17);
+  });
+
+  it('summarizeProfitAndMargin and GET /api/reports?type=profit use sold-order COGS instead of total factory spend', async () => {
+    const unitResult = summarizeProfitAndMargin(
+      [
+        {
+          status: 'DELIVERED',
+          totalAmount: 19200,
+          notes: JSON.stringify({ profitAmt: 2500 }),
+          items: [{ quantity: 100, returnedQty: 0, product: { totalProdCost: 167 } }],
+        },
+        {
+          status: 'PARTIALLY_RETURNED',
+          totalAmount: 15000,
+          notes: JSON.stringify({ profitAmt: 2000 }),
+          items: [{ quantity: 100, returnedQty: 25, product: { totalProdCost: 167 } }],
+        },
+        {
+          status: 'CANCELLED',
+          totalAmount: 10000,
+          notes: JSON.stringify({ profitAmt: 2000 }),
+          items: [{ quantity: 50, returnedQty: 0, product: { totalProdCost: 167 } }],
+        },
+      ],
+      1000,
+      50000 // large unsold production ledger spend should not depress Gross Profit
+    );
+
+    expect(unitResult.revenue).toBe(34200);
+    expect(unitResult.grossProfit).toBe(4000); // 2500 + 2000*(75/100)
+    expect(unitResult.costOfGoodsSold).toBe(30200);
+    expect(unitResult.netProfit).toBe(3000);
+    expect(unitResult.grossMargin).toBe(11.7);
+    expect(unitResult.netMargin).toBe(8.77);
+
+    mockPrisma.salesOrder.findMany.mockResolvedValue([
+      {
+        status: 'DELIVERED',
+        totalAmount: 1041985.39,
+        notes: JSON.stringify({ profitAmt: 204238 }),
+        items: [],
+      },
+    ]);
+    mockPrisma.production.aggregate.mockResolvedValue({ _sum: { totalCost: 954550, quantityProduced: 6650 } });
+    mockPrisma.expense.aggregate.mockResolvedValue({ _sum: { amount: 30316 } });
+
+    const res = await getReports(new NextRequest('http://localhost/api/reports?type=profit'));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+
+    expect(json.data.summary.revenue).toBe(1041985.39);
+    expect(json.data.summary.productionCost).toBe(837747.39);
+    expect(json.data.summary.grossProfit).toBe(204238);
+    expect(json.data.summary.netProfit).toBe(173922);
+    expect(json.data.summary.grossMargin).toBe(19.6);
+    expect(json.data.summary.netMargin).toBe(16.69);
+    expect(json.data.profitMeta.factoryProductionSpend).toBe(954550);
   });
 });

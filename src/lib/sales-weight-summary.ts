@@ -8,6 +8,7 @@ export interface SalesWeightItemInput {
   product?: {
     name?: string | null;
     weightKg?: number | null;
+    totalProdCost?: number | null;
   } | null;
 }
 
@@ -16,6 +17,7 @@ export interface SalesWeightOrderInput {
   totalAmount?: number | null;
   paidAmount?: number | null;
   outstanding?: number | null;
+  notes?: string | null;
   items: SalesWeightItemInput[];
 }
 
@@ -115,5 +117,91 @@ export function summarizeSalesOrdersWeight(orders: SalesWeightOrderInput[]): {
     totalPaid: round2(totalPaid),
     totalOutstanding: round2(totalOutstanding),
     productBreakdown,
+  };
+}
+
+/**
+ * Computes Profit & Margin from active sales orders' recorded COGS / profit margin
+ * (matching Dashboard profit logic) rather than total factory production spend (which
+ * includes unsold stock and unverified historical production runs).
+ */
+export function summarizeProfitAndMargin(
+  orders: SalesWeightOrderInput[],
+  totalExpenses: number,
+  factoryProductionSpend = 0
+): {
+  revenue: number;
+  costOfGoodsSold: number;
+  grossProfit: number;
+  expenses: number;
+  netProfit: number;
+  grossMargin: number;
+  netMargin: number;
+  factoryProductionSpend: number;
+  activeOrders: number;
+} {
+  let revenue = 0;
+  let grossProfit = 0;
+  let activeOrders = 0;
+
+  for (const o of orders) {
+    if (isExcludedSalesStatus(o.status)) continue;
+    activeOrders++;
+
+    const orderRev = Number(o.totalAmount || 0);
+    revenue = round2(revenue + orderRev);
+
+    let parsedNotes: any = null;
+    if (o.notes) {
+      try {
+        parsedNotes = JSON.parse(o.notes);
+      } catch {
+        parsedNotes = null;
+      }
+    }
+
+    // Scale order profit if an active order is partially returned
+    let totalQty = 0;
+    let netQty = 0;
+    let fallbackCogs = 0;
+    for (const item of o.items || []) {
+      const q = Number(item.quantity || 0);
+      const r = Number(item.returnedQty || 0);
+      const nq = Math.max(0, q - r);
+      totalQty += q;
+      netQty += nq;
+      if (item.product?.totalProdCost != null) {
+        fallbackCogs += nq * Number(item.product.totalProdCost || 0);
+      }
+    }
+
+    const retainRatio =
+      String(o.status || '').toUpperCase() === 'PARTIALLY_RETURNED' && totalQty > 0
+        ? Math.max(0, Math.min(1, netQty / totalQty))
+        : 1;
+
+    if (parsedNotes && parsedNotes.profitAmt != null && Number.isFinite(Number(parsedNotes.profitAmt))) {
+      grossProfit = round2(grossProfit + Number(parsedNotes.profitAmt) * retainRatio);
+    } else {
+      grossProfit = round2(grossProfit + (orderRev - fallbackCogs));
+    }
+  }
+
+  const costOfGoodsSold = round2(revenue - grossProfit);
+  const expenses = round2(Number(totalExpenses || 0));
+  const netProfit = round2(grossProfit - expenses);
+  const grossMargin = revenue > 0 ? round2((grossProfit / revenue) * 100) : 0;
+  const netMargin = revenue > 0 ? round2((netProfit / revenue) * 100) : 0;
+
+  return {
+    revenue,
+    costOfGoodsSold,
+    grossProfit,
+    expenses,
+    netProfit,
+    grossMargin,
+    netMargin,
+    factoryProductionSpend: round2(Number(factoryProductionSpend || 0)),
+    activeOrders,
   };
 }

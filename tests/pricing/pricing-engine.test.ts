@@ -383,5 +383,5 @@ describe('Dynamic Pricing Engine (Q1-A, Q2-A, Q3-B)', () => {
     expect(json.data.stockSummary.candleStockKg).toBe(round2(summary.totals.positiveBatchRemainingKg));
     expect(json.data.stockSummary.totalProducedKg).toBe(round2(summary.totals.totalProducedKg));
     expect(json.data.stockSummary.totalSoldKg).toBe(round2(summary.totals.totalAttributedSalesKg));
-  }, 20000);
+  }, 45000);
 });

@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import prisma from '@/lib/db';
 import { authenticateRequest, jsonResponse, errorResponse } from '@/lib/middleware-server';
 import { InventorySummaryService, round2 } from '@/lib/services/inventory';
-import { getOrderNetWeightKg, summarizeSalesOrdersWeight } from '@/lib/sales-weight-summary';
+import { getOrderNetWeightKg, summarizeProfitAndMargin, summarizeSalesOrdersWeight } from '@/lib/sales-weight-summary';
 
 export const dynamic = 'force-dynamic';
 
@@ -101,28 +101,53 @@ export async function GET(req: NextRequest) {
       }
 
       case 'profit': {
-        const [salesAgg, prodAgg, expenseAgg] = await Promise.all([
-          prisma.salesOrder.aggregate({ _sum: { totalAmount: true, paidAmount: true } }),
+        const [orders, prodAgg, expenseAgg] = await Promise.all([
+          prisma.salesOrder.findMany({
+            select: {
+              status: true,
+              totalAmount: true,
+              notes: true,
+              items: {
+                select: {
+                  quantity: true,
+                  returnedQty: true,
+                  product: { select: { totalProdCost: true } },
+                },
+              },
+            },
+          }),
           prisma.production.aggregate({ _sum: { totalCost: true, quantityProduced: true } }),
           prisma.expense.aggregate({ _sum: { amount: true } }),
         ]);
-        const revenue = Number(salesAgg._sum.totalAmount || 0) || 0;
-        const productionCost = Number(prodAgg._sum.totalCost || 0) || 0;
-        const expenses = Number(expenseAgg._sum.amount || 0) || 0;
-        const grossProfit = revenue - productionCost;
-        const netProfit = grossProfit - expenses;
-        const grossMargin = revenue > 0 ? (grossProfit / revenue) * 100 : 0;
-        const netMargin = revenue > 0 ? (netProfit / revenue) * 100 : 0;
+
+        const profitSummary = summarizeProfitAndMargin(
+          orders,
+          Number(expenseAgg._sum.amount || 0),
+          Number(prodAgg._sum.totalCost || 0)
+        );
+
         return jsonResponse({
-          summary: { revenue, productionCost, expenses, grossProfit, netProfit, grossMargin, netMargin },
+          summary: {
+            revenue: profitSummary.revenue,
+            productionCost: profitSummary.costOfGoodsSold,
+            expenses: profitSummary.expenses,
+            grossProfit: profitSummary.grossProfit,
+            netProfit: profitSummary.netProfit,
+            grossMargin: profitSummary.grossMargin,
+            netMargin: profitSummary.netMargin,
+          },
+          profitMeta: {
+            factoryProductionSpend: profitSummary.factoryProductionSpend,
+            activeOrders: profitSummary.activeOrders,
+          },
           rows: [
-            { metric: 'Total Revenue', value: revenue },
-            { metric: 'Production Cost', value: productionCost },
-            { metric: 'Gross Profit', value: grossProfit },
-            { metric: 'Operating Expenses', value: expenses },
-            { metric: 'Net Profit', value: netProfit },
-            { metric: 'Gross Margin %', value: grossMargin },
-            { metric: 'Net Margin %', value: netMargin },
+            { metric: 'Total Revenue', value: profitSummary.revenue },
+            { metric: 'Cost of Goods Sold (Sold Stock)', value: profitSummary.costOfGoodsSold },
+            { metric: 'Gross Profit', value: profitSummary.grossProfit },
+            { metric: 'Operating Expenses', value: profitSummary.expenses },
+            { metric: 'Net Profit', value: profitSummary.netProfit },
+            { metric: 'Gross Margin %', value: profitSummary.grossMargin },
+            { metric: 'Net Margin %', value: profitSummary.netMargin },
           ],
         });
       }
