@@ -63,6 +63,59 @@ export function getOrderNetWeightKg(order: SalesWeightOrderInput): number {
   return round4(sum);
 }
 
+function parseOrderNoteType(notes: string | null | undefined): string {
+  if (!notes) return '';
+  try {
+    const parsed = JSON.parse(notes);
+    return typeof parsed?.type === 'string' ? parsed.type.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Resolves the true product label for sales breakdowns without mutating stored database records.
+ * Historical Excel imports (df.xlsx) and early manual entries defaulted `productId` to `5 RS CASE`
+ * (or occasionally `10 RS CASE`) while recording the real item variety in `notes.type`.
+ */
+export function resolveProductBreakdownLabel(
+  productName: string | null | undefined,
+  noteType: string,
+  weightPerUnit?: number | null
+): string {
+  const base = (productName || 'Other').trim();
+  const upperNote = noteType.trim().toUpperCase();
+  if (!upperNote) return base;
+
+  if (upperNote === 'WHITE CANDLE' || upperNote === 'WHITE') {
+    return 'WHITE CANDLE';
+  }
+
+  if (base.toUpperCase() === '5 RS CASE') {
+    if (
+      upperNote === '5' ||
+      (/^CASE\s*\(?5(?:\s|\*|$)/i.test(upperNote) && !/\bAND\b/i.test(upperNote))
+    ) {
+      return '5 RS CASE';
+    }
+    if (/^CASE\s*\(?10(?:\s|\*|$)/i.test(upperNote) || /^10\s+CASE\b/i.test(upperNote)) {
+      return '10 RS CASE';
+    }
+    if (/^CASE\s*\(?2(?:\s|\*|$)/i.test(upperNote)) {
+      return '2 RS CASE';
+    }
+    if (/^3\s*CANDLE\b/i.test(upperNote)) {
+      return '3 CANDLE PACK';
+    }
+    if (weightPerUnit && Math.abs(Number(weightPerUnit) - 0.072) < 0.001) {
+      return '5 RS CASE';
+    }
+    return 'Mixed / Legacy Bulk (TYPE)';
+  }
+
+  return base;
+}
+
 /**
  * Aggregates revenue, collections, net sold KG, and product-wise sold KG across sales orders.
  */
@@ -95,11 +148,18 @@ export function summarizeSalesOrdersWeight(orders: SalesWeightOrderInput[]): {
     totalPaid = round2(totalPaid + Number(o.paidAmount || 0));
     totalOutstanding = round2(totalOutstanding + Number(o.outstanding || 0));
 
-    for (const item of o.items || []) {
+    const orderItems = o.items || [];
+    const noteType = orderItems.length <= 1 ? parseOrderNoteType(o.notes) : '';
+
+    for (const item of orderItems) {
       const kg = getItemNetWeightKg(item);
       if (kg <= 0) continue;
       totalSoldKg = round4(totalSoldKg + kg);
-      const pName = (item.product?.name || 'Other').trim();
+      const pName = resolveProductBreakdownLabel(
+        item.product?.name,
+        noteType,
+        item.weightPerUnit
+      );
       byProduct.set(pName, round4((byProduct.get(pName) || 0) + kg));
     }
   }

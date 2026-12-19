@@ -29,6 +29,7 @@ export async function GET(req: NextRequest) {
               outstanding: true,
               status: true,
               paymentStatus: true,
+              notes: true,
               customer: { select: { name: true } },
               items: {
                 select: {

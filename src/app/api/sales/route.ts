@@ -55,6 +55,7 @@ export async function GET(req: NextRequest) {
     totalAmount: true,
     paidAmount: true,
     outstanding: true,
+    notes: true,
     items: {
       select: {
         quantity: true,

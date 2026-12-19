@@ -275,6 +275,11 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
       return;
     }
 
+    if (items.some((it: any) => !it.productId)) {
+      toast.error('Please select a product');
+      return;
+    }
+
     if (editFormData.deliveryDate && editFormData.orderDate) {
       if (new Date(editFormData.deliveryDate) < new Date(editFormData.orderDate)) {
         toast.error('Delivery date cannot be earlier than order date');
@@ -921,7 +926,7 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
             setCustomerId('');
             setPaymentMethod('CREDIT');
             setPaidAmount('');
-            setItems([{ productId: products[0]?.product?.id || products[0]?.id || '', quantity: '', unitPrice: 350, gstRate: 0 }]);
+            setItems([{ productId: '', quantity: '', unitPrice: '', gstRate: 0 }]);
             setEditFormData({
               batchUsed: '',
               orderDate: new Date().toISOString().split('T')[0],
@@ -1016,7 +1021,7 @@ export default function SalesModule({ isMobile }: { isMobile?: boolean }) {
               setCustomerId('');
               setPaymentMethod('CREDIT');
               setPaidAmount('');
-              setItems([{ productId: products[0]?.product?.id || products[0]?.id || '', quantity: '', unitPrice: 350, gstRate: 0 }]);
+              setItems([{ productId: '', quantity: '', unitPrice: '', gstRate: 0 }]);
               setEditFormData({
                 batchUsed: '',
                 orderDate: new Date().toISOString().split('T')[0],

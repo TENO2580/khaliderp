@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import {
   getItemNetWeightKg,
   getOrderNetWeightKg,
+  resolveProductBreakdownLabel,
   summarizeProfitAndMargin,
   summarizeSalesOrdersWeight,
 } from '@/lib/sales-weight-summary';
@@ -351,5 +352,51 @@ describe('Sales Weight Aggregation & Unlimited Reports', () => {
     expect(json.data.summary.grossMargin).toBe(19.6);
     expect(json.data.summary.netMargin).toBe(16.69);
     expect(json.data.profitMeta.factoryProductionSpend).toBe(954550);
+  });
+
+  it('reclassifies legacy defaulted 5 RS CASE / 10 RS CASE product labels using notes.type without altering total sold KG', () => {
+    expect(resolveProductBreakdownLabel('5 RS CASE', 'CASE 5*3', 1)).toBe('5 RS CASE');
+    expect(resolveProductBreakdownLabel('5 RS CASE', '', 0.072)).toBe('5 RS CASE');
+    expect(resolveProductBreakdownLabel('5 RS CASE', 'CASE 10*15', 1)).toBe('10 RS CASE');
+    expect(resolveProductBreakdownLabel('5 RS CASE', 'CASE 2 20', 1)).toBe('2 RS CASE');
+    expect(resolveProductBreakdownLabel('5 RS CASE', '3 CANDLE 50', 1)).toBe('3 CANDLE PACK');
+    expect(resolveProductBreakdownLabel('5 RS CASE', '5 AND 10 (500g)', 1)).toBe('Mixed / Legacy Bulk (TYPE)');
+    expect(resolveProductBreakdownLabel('5 RS CASE', 'KG', 1)).toBe('Mixed / Legacy Bulk (TYPE)');
+    expect(resolveProductBreakdownLabel('10 RS CASE', 'WHITE CANDLE', 1)).toBe('WHITE CANDLE');
+
+    const summary = summarizeSalesOrdersWeight([
+      {
+        status: 'DELIVERED',
+        totalAmount: 1000,
+        notes: JSON.stringify({ type: '' }),
+        items: [{ quantity: 60, weightPerUnit: 0.072, totalWeightKg: 4.32, product: { name: '5 RS CASE', weightKg: 0.072 } }],
+      },
+      {
+        status: 'DELIVERED',
+        totalAmount: 34380,
+        notes: JSON.stringify({ type: 'KG' }),
+        items: [{ quantity: 180, weightPerUnit: 1, totalWeightKg: 180, product: { name: '5 RS CASE', weightKg: 0.072 } }],
+      },
+      {
+        status: 'DELIVERED',
+        totalAmount: 11520,
+        notes: JSON.stringify({ type: 'WHITE CANDLE' }),
+        items: [{ quantity: 60, weightPerUnit: 1, totalWeightKg: 60, product: { name: '10 RS CASE', weightKg: 0.144 } }],
+      },
+      {
+        status: 'DELIVERED',
+        totalAmount: 16949.74,
+        notes: JSON.stringify({ type: 'CASE 10*15' }),
+        items: [{ quantity: 64.8, weightPerUnit: 1, totalWeightKg: 64.8, product: { name: '5 RS CASE', weightKg: 0.072 } }],
+      },
+    ]);
+
+    expect(summary.totalSoldKg).toBe(309.12);
+    expect(summary.productBreakdown).toEqual([
+      { product: 'Mixed / Legacy Bulk (TYPE)', soldKg: 180 },
+      { product: '10 RS CASE', soldKg: 64.8 },
+      { product: 'WHITE CANDLE', soldKg: 60 },
+      { product: '5 RS CASE', soldKg: 4.32 },
+    ]);
   });
 });
